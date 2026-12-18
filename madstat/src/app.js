@@ -221,6 +221,9 @@ const adsImpressions = document.getElementById('adsImpressions');
 const adsClicks = document.getElementById('adsClicks');
 const adsCTR = document.getElementById('adsCTR');
 const adsRevenue = document.getElementById('adsRevenue');
+const adsRequests = document.getElementById('adsRequests');
+const adsSkipped = document.getElementById('adsSkipped');
+const adsActivityStatus = document.getElementById('adsActivityStatus');
 const placementPerformanceList = document.getElementById('placementPerformanceList');
 const ecpmTrendChart = document.getElementById('ecpmTrendChart');
 const adsPerformanceTableBody = document.getElementById('adsPerformanceTableBody');
@@ -255,6 +258,7 @@ const DASHBOARD_STORAGE_KEYS = {
 const ALLOWED_DASHBOARDS = new Set([
   'games',
   'modes',
+  'adsPerformance',
   'crashlytics',
 ]);
 
@@ -513,6 +517,7 @@ onAuthStateChanged(auth, async (user) => {
 const DASHBOARD_LABELS = {
   games: 'Aktywność i rozgrywka',
   modes: 'Tryby gry',
+  adsPerformance: 'Reklamy',
   crashlytics: 'Błędy aplikacji',
 };
 
@@ -587,6 +592,13 @@ async function loadDashboard() {
       renderCrashGroups([]);
       renderCrashTable([]);
       crashDocsCountValue.textContent = '0';
+    } else if (activeDashboard === 'adsPerformance') {
+      adsImpressions.textContent = '—';
+      adsRequests.textContent = '—';
+      adsClicks.textContent = '—';
+      adsSkipped.textContent = '—';
+      adsActivityStatus.textContent = normalizeDashboardError(error);
+      adsPerformanceTableBody.innerHTML = '<tr><td colspan="7" class="empty-row">Nie udało się odczytać danych reklam.</td></tr>';
     } else if (activeDashboard === 'analytics') {
       renderAnalyticsStats([]);
       renderAnalyticsHighlights([]);
@@ -682,7 +694,6 @@ function updateDashboardVisibility() {
   // show the obsolete monetization, ads, retention or admin tools.
   analyticsPanel.hidden = true;
   executiveSummaryPanel.hidden = true;
-  adsPerformancePanel.hidden = true;
   engagementPanel.hidden = true;
   qualityPanel.hidden = true;
   multiphonePanel.hidden = true;
@@ -700,6 +711,10 @@ function showDashboardError(error) {
 }
 
 function dashboardErrorTitleForActivePanel() {
+  if (activeDashboard === 'adsPerformance') {
+    return 'Raport reklam nie zwraca danych';
+  }
+
   if (activeDashboard === 'crashlytics') {
     return 'Crashlytics nie zwraca danych';
   }
@@ -729,6 +744,10 @@ function normalizeDashboardError(error) {
   const normalized = rawMessage.toLowerCase();
 
   if (normalized.includes('missing or insufficient permissions')) {
+    if (activeDashboard === 'adsPerformance') {
+      return 'Brakuje uprawnień do analytics_events lub monetization_events w Firestore.';
+    }
+
     if (activeDashboard === 'analytics') {
       return 'Brakuje reguły odczytu albo kolekcja analytics_events nie istnieje jeszcze w Firestore.';
     }
@@ -2566,6 +2585,10 @@ function normalizeAnalyticsRow(docId, data) {
     ['reason'],
   ]) || inferredParameter.value || '(all)');
 
+  const placement = String(pickValueFromSources(sources, [['placement']]) || '');
+  const adFormat = String(pickValueFromSources(sources, [['adFormat'], ['ad_format']]) || '');
+  const reason = String(pickValueFromSources(sources, [['reason']]) || '');
+
   const eventCount = resolveAnalyticsEventCount(sources);
   const directUserCountValue = pickValueFromSources(sources, [
     ['userCount'], ['affectedUsers'], ['users'], ['user_count'],
@@ -2589,6 +2612,9 @@ function normalizeAnalyticsRow(docId, data) {
     eventName,
     parameterKey,
     parameterValue,
+    placement,
+    adFormat,
+    reason,
     eventCount,
     userCount,
     userIdentity: userIdentity && eventCount > 0 ? String(userIdentity) : '',
@@ -3361,21 +3387,107 @@ function buildExecutiveSummaryInsights(metrics) {
 
 // Ads Performance Dashboard
 async function loadAdsPerformance() {
-  const allEvents = await loadFirstAvailableCollectionRows(getAnalyticsCollectionCandidates());
-  const events = allEvents.rows;
+  const snapshot = await loadFirstAvailableCollectionRows(getAnalyticsCollectionCandidates());
+  const now = Date.now();
+  const cutoff = now - 30 * 24 * 60 * 60 * 1000;
+  const events = snapshot.rows
+    .map((row) => normalizeAnalyticsRow(row.id, row))
+    .filter((row) => {
+      const eventTime = statistics.timestamp(row.lastSeenRaw);
+      return hasUsefulAnalyticsData(row)
+        && isTrackedAdEvent(row.eventName)
+        && eventTime !== null
+        && eventTime >= cutoff
+        && eventTime <= now;
+    });
 
-  const adMetrics = calculateAdMetrics(events);
-  const placementPerf = calculatePlacementPerformance(events);
-  const ecpmTrend = calculateECPMTrend(events);
+  const countEvents = (names) => statistics.totalEventCount(
+    events.filter((row) => names.includes(row.eventName)),
+  );
+  const impressions = countEvents(['ad_impression']);
+  const requests = countEvents(['interstitial_requested', 'rewarded_started']);
+  const clicks = countEvents(['ad_clicked', 'ad_click']);
+  const skipped = countEvents(['interstitial_skipped', 'rewarded_skipped']);
 
-  adsImpressions.textContent = statistics.formatNumber(adMetrics.impressions);
-  adsClicks.textContent = statistics.formatNumber(adMetrics.clicks);
-  adsCTR.textContent = statistics.formatPercent(adMetrics.ctr, 2);
-  adsRevenue.textContent = statistics.formatMoney(adMetrics.revenue);
+  adsImpressions.textContent = statistics.formatNumber(impressions);
+  adsRequests.textContent = statistics.formatNumber(requests);
+  adsClicks.textContent = statistics.formatNumber(clicks);
+  adsSkipped.textContent = statistics.formatNumber(skipped);
+  renderAdsEventTable(events);
 
-  renderPlacementPerformance(placementPerf);
-  renderECPMTrend(ecpmTrend);
-  renderAdsPerformanceTable(placementPerf);
+  const metadata = snapshot.rawRows.find(isAnalyticsSyncMetadata);
+  const syncTime = metadata?.completedAt ? formatDate(metadata.completedAt) : 'brak metadanych synchronizacji';
+  const partial = metadata?.isPartial ? ' · eksport częściowy' : '';
+  const empty = events.length ? '' : ' · brak zdarzeń reklam w tym okresie';
+  const displayNotice = impressions === 0 && events.some((row) => row.eventName === 'interstitial_shown')
+    ? ' · jest callback interstitial_shown, ale brak potwierdzonego ad_impression — sprawdź automatyczne zdarzenia Analytics/AdMob'
+    : '';
+  adsActivityStatus.textContent = `Źródło: ${snapshot.collectionName || 'analytics_events'} · ostatnie 30 dni · synchronizacja: ${syncTime}${partial}${empty}${displayNotice}. Impresje liczymy wyłącznie z ad_impression.`;
+}
+
+function isTrackedAdEvent(eventName) {
+  return new Set([
+    'ad_impression', 'ad_clicked', 'ad_click',
+    'interstitial_requested', 'interstitial_shown', 'interstitial_skipped',
+    'rewarded_offer_view', 'rewarded_started', 'rewarded_earned', 'rewarded_failed', 'rewarded_skipped',
+    'kw_ad_requested', 'kw_ad_shown', 'kw_ad_skipped',
+  ]).has(String(eventName || '').toLowerCase());
+}
+
+function renderAdsEventTable(events) {
+  if (!events.length) {
+    adsPerformanceTableBody.innerHTML = '<tr><td colspan="7" class="empty-row">Brak zdarzeń reklam w aktywnym zrzucie. Sprawdź najpierw datę synchronizacji powyżej.</td></tr>';
+    return;
+  }
+
+  const groups = new Map();
+  for (const event of events) {
+    const placement = event.placement
+      || (['placement', 'source'].includes(event.parameterKey) ? event.parameterValue : '')
+      || 'Nieokreślone';
+    const adFormat = event.adFormat || '—';
+    const reason = event.reason || '—';
+    const key = `${event.eventName}|${adFormat}|${placement}|${reason}`;
+    const current = groups.get(key) || { eventName: event.eventName, placement, adFormat, reason, count: 0, unknownCount: false, users: 0, lastSeen: null };
+    if (event.eventCount === null) current.unknownCount = true;
+    else current.count += event.eventCount;
+    current.users += Math.max(event.userCount || 0, 0);
+    if (getTimestampValue(event.lastSeenRaw) > getTimestampValue(current.lastSeen)) {
+      current.lastSeen = event.lastSeenRaw;
+    }
+    groups.set(key, current);
+  }
+
+  const labels = {
+    ad_impression: 'AdMob · potwierdzona impresja',
+    ad_clicked: 'AdMob · kliknięcie',
+    ad_click: 'Kliknięcie',
+    interstitial_requested: 'Interstitial · żądanie',
+    interstitial_shown: 'Interstitial · pokazana',
+    interstitial_skipped: 'Interstitial · pominięta',
+    rewarded_offer_view: 'Rewarded · oferta pokazana',
+    rewarded_started: 'Rewarded · start',
+    rewarded_earned: 'Rewarded · nagroda przyznana',
+    rewarded_failed: 'Rewarded · niepowodzenie',
+    rewarded_skipped: 'Rewarded · pominięta',
+    kw_ad_requested: 'Karty Wariata · żądanie reklamy',
+    kw_ad_shown: 'Karty Wariata · reklama pokazana',
+    kw_ad_skipped: 'Karty Wariata · reklama pominięta',
+  };
+
+  adsPerformanceTableBody.innerHTML = [...groups.values()]
+    .sort((left, right) => (right.count - left.count) || left.eventName.localeCompare(right.eventName))
+    .map((row) => `
+      <tr>
+        <td>${escapeHtml(labels[row.eventName] || row.eventName)}</td>
+        <td>${escapeHtml(row.adFormat)}</td>
+        <td>${escapeHtml(row.placement)}</td>
+        <td>${escapeHtml(row.reason)}</td>
+        <td>${row.unknownCount ? '—' : statistics.formatNumber(row.count)}</td>
+        <td>${statistics.formatNumber(row.users)}</td>
+        <td>${formatDate(row.lastSeen)}</td>
+      </tr>
+    `).join('');
 }
 
 // Engagement Dashboard

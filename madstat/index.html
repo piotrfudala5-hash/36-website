@@ -4,8 +4,8 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>MADStat — aktywność, rozgrywka i błędy</title>
-    <link rel="icon" type="image/svg+xml" href="./assets/favicon.svg?v=20261218-4" />
-    <link rel="stylesheet" href="./src/styles.css?v=20261218-4" />
+    <link rel="icon" type="image/svg+xml" href="./assets/favicon.svg?v=20261218-5" />
+    <link rel="stylesheet" href="./src/styles.css?v=20261218-5" />
   </head>
   <body>
     <div class="page-shell">
@@ -160,14 +160,13 @@
               <button
                 id="adsPerformanceTabButton"
                 class="tab-button"
-                hidden
                 type="button"
                 role="tab"
                 aria-selected="false"
                 aria-controls="adsPerformancePanel"
               >
                 <span class="tab-title"><span class="tab-icon" aria-hidden="true">📢</span>Reklamy</span>
-                <span class="tab-subtitle">Performance placement i konwersje</span>
+                <span class="tab-subtitle">Żądania, wyświetlenia, pominięcia i miejsca emisji</span>
               </button>
               <button
                 id="engagementTabButton"
@@ -895,79 +894,31 @@
 
           <section id="adsPerformancePanel" class="dashboard-panel" hidden>
             <section class="panel-card panel-guide">
-              <p class="eyebrow">Przewodnik zakładki</p>
-              <ul class="panel-guide-list">
-                <li><strong>Co widzisz:</strong> skuteczność placementów reklamowych.</li>
-                <li><strong>Jak czytać:</strong> impresje -> kliknięcia -> CTR -> revenue.</li>
-                <li><strong>Kiedy reagować:</strong> gdy placement ma dużo impresji, ale niski CTR i niski przychód.</li>
-              </ul>
+              <p class="eyebrow">Zdarzenia reklam · ostatnie 30 dni</p>
+              <h2>Co faktycznie zapisuje aplikacja</h2>
+              <p class="stat-hint">Wyświetlenie liczymy z potwierdzonego zdarzenia ad_impression. Żądania, kliknięcia i pominięcia pokazują osobno zdarzenia aplikacji. To nie jest raport przychodu AdMob.</p>
+              <p class="stat-hint">Pusty raport nie potwierdza sam w sobie awarii reklam. Aplikacja zapisuje telemetrię w buildzie release; wyświetlanie zależy też od ENABLE_ADS, zgody UMP i dostępności konta AdMob.</p>
+              <p id="adsActivityStatus" class="stat-hint">Pobieram zdarzenia reklam…</p>
             </section>
 
             <div class="stats-grid">
-              <article class="stat-card">
-                <p class="stat-label">Impresjones reklam</p>
-                <strong id="adsImpressions">0</strong>
-              </article>
-              <article class="stat-card">
-                <p class="stat-label">Clicks</p>
-                <strong id="adsClicks">0</strong>
-              </article>
-              <article class="stat-card">
-                <p class="stat-label">CTR</p>
-                <strong id="adsCTR">0%</strong>
-              </article>
-              <article class="stat-card">
-                <p class="stat-label">Revenue (IAA)</p>
-                <strong id="adsRevenue">$0</strong>
-              </article>
-            </div>
-
-            <div class="panel-grid">
-              <section class="panel-card">
-                <div class="panel-header">
-                  <div>
-                    <p class="eyebrow">Performance by placement</p>
-                    <h2>Najlepiej działające placement'y</h2>
-                  </div>
-                </div>
-                <div id="placementPerformanceList" class="metrics-list"></div>
-              </section>
-
-              <section class="panel-card">
-                <div class="panel-header">
-                  <div>
-                    <p class="eyebrow">Trend eCPM</p>
-                    <h2>Średnia cena za 1000 impressji</h2>
-                  </div>
-                </div>
-                <div id="ecpmTrendChart" class="mini-chart"></div>
-              </section>
+              <article class="stat-card"><p class="stat-label">Potwierdzone wyświetlenia</p><strong id="adsImpressions">—</strong></article>
+              <article class="stat-card"><p class="stat-label">Żądania / starty reklam</p><strong id="adsRequests">—</strong></article>
+              <article class="stat-card"><p class="stat-label">Kliknięcia</p><strong id="adsClicks">—</strong></article>
+              <article class="stat-card"><p class="stat-label">Pominięcia</p><strong id="adsSkipped">—</strong></article>
             </div>
 
             <section class="panel-card table-card">
               <div class="panel-header">
                 <div>
-                  <p class="eyebrow">Szczegóły</p>
-                  <h2>Performance reklam wg placement</h2>
+                  <p class="eyebrow">Typ reklamy i miejsce emisji</p>
+                  <h2>Zdarzenia według formatu i placementu</h2>
                 </div>
               </div>
               <div class="table-wrap">
                 <table>
-                  <thead>
-                    <tr>
-                      <th>Placement</th>
-                      <th>Impresjones</th>
-                      <th>Clicks</th>
-                      <th>CTR</th>
-                      <th>eCPM</th>
-                      <th>Revenue</th>
-                    </tr>
-                  </thead>
-                  <tbody id="adsPerformanceTableBody">
-                    <tr>
-                      <td colspan="6" class="empty-row">Brak danych reklam</td>
-                    </tr>
-                  </tbody>
+                  <thead><tr><th>Typ zdarzenia</th><th>Format</th><th>Placement / źródło</th><th>Powód pominięcia</th><th>Liczba</th><th>Użytkownicy</th><th>Ostatnie zdarzenie</th></tr></thead>
+                  <tbody id="adsPerformanceTableBody"><tr><td colspan="7" class="empty-row">Ładowanie raportu reklam…</td></tr></tbody>
                 </table>
               </div>
             </section>
@@ -1531,6 +1482,6 @@
       </main>
     </div>
 
-    <script type="module" src="./src/app.js?v=20261218-4"></script>
+    <script type="module" src="./src/app.js?v=20261218-5"></script>
   </body>
 </html>
