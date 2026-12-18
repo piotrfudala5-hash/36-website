@@ -130,6 +130,7 @@ const docsCountValue = document.getElementById('docsCountValue');
 const gameFirstOpenCount = document.getElementById('gameFirstOpenCount');
 const gameAppSessionCount = document.getElementById('gameAppSessionCount');
 const gameAppActivityStatus = document.getElementById('gameAppActivityStatus');
+const gameAppActivityByDayBody = document.getElementById('gameAppActivityByDayBody');
 const modesAdminEmailValue = document.getElementById('modesAdminEmailValue');
 const modesLastRefreshValue = document.getElementById('modesLastRefreshValue');
 const modesDocsCountValue = document.getElementById('modesDocsCountValue');
@@ -767,7 +768,7 @@ async function loadGamesDashboard() {
 }
 
 async function loadAppActivityOverview() {
-  if (!gameFirstOpenCount || !gameAppSessionCount || !gameAppActivityStatus) return;
+  if (!gameFirstOpenCount || !gameAppSessionCount || !gameAppActivityStatus || !gameAppActivityByDayBody) return;
 
   gameFirstOpenCount.textContent = '—';
   gameAppSessionCount.textContent = '—';
@@ -778,6 +779,7 @@ async function loadAppActivityOverview() {
   } catch (error) {
     const code = String(error?.code || '').replace('firestore/', '') || 'odczyt nieudany';
     gameAppActivityStatus.textContent = `Nie odczytano analytics_sessions (${code}). Sprawdź reguły odczytu Firestore.`;
+    gameAppActivityByDayBody.innerHTML = '<tr><td colspan="5" class="empty-row">Nie udało się odczytać zdarzeń Analytics.</td></tr>';
     return;
   }
 
@@ -785,6 +787,7 @@ async function loadAppActivityOverview() {
   const firstOpenRows = recentEvents.filter((row) => statistics.eventName(row) === 'first_open');
   const appSessionRows = recentEvents.filter((row) => statistics.eventName(row) === 'session_start');
   const hasPublishedSnapshot = Boolean(snapshot.metadata?.latestBatchId);
+  renderDailyAppActivity([...firstOpenRows, ...appSessionRows]);
   const firstOpenCount = hasPublishedSnapshot || firstOpenRows.length
     ? statistics.totalEventCount(firstOpenRows)
     : null;
@@ -810,6 +813,73 @@ async function loadAppActivityOverview() {
   gameAppActivityStatus.textContent = snapshot.rows.length
     ? 'Brak metadanych zrzutu BigQuery. Liczniki mogą być niepełne; sprawdź synchronizator Analytics.'
     : 'Brak zrzutu Analytics z BigQuery. Sprawdź przebieg workflow synchronizacji i sekret GCP_SA_KEY.';
+}
+
+function renderDailyAppActivity(events) {
+  const days = new Map();
+
+  for (const row of events) {
+    const eventName = statistics.eventName(row);
+    if (eventName !== 'first_open' && eventName !== 'session_start') continue;
+
+    const eventTimestamp = statistics.timestamp(row.lastSeen ?? row.createdAtIso ?? row.eventTimestamp ?? row.timestamp);
+    const date = statistics.day(row.eventDate || eventTimestamp);
+    if (!date) continue;
+
+    const current = days.get(date) || {
+      firstOpenCount: 0,
+      firstOpenUnknown: false,
+      firstOpenTime: null,
+      sessionStartCount: 0,
+      sessionStartUnknown: false,
+      sessionStartTime: null,
+    };
+    const count = statistics.eventCount(row);
+
+    if (eventName === 'first_open') {
+      if (count === null) current.firstOpenUnknown = true;
+      else current.firstOpenCount += count;
+      if (eventTimestamp !== null && (current.firstOpenTime === null || eventTimestamp > current.firstOpenTime)) {
+        current.firstOpenTime = eventTimestamp;
+      }
+    } else {
+      if (count === null) current.sessionStartUnknown = true;
+      else current.sessionStartCount += count;
+      if (eventTimestamp !== null && (current.sessionStartTime === null || eventTimestamp > current.sessionStartTime)) {
+        current.sessionStartTime = eventTimestamp;
+      }
+    }
+
+    days.set(date, current);
+  }
+
+  const rows = [...days.entries()].sort(([left], [right]) => right.localeCompare(left));
+  if (!rows.length) {
+    gameAppActivityByDayBody.innerHTML = '<tr><td colspan="5" class="empty-row">Brak zdarzeń first_open i session_start w tym zakresie.</td></tr>';
+    return;
+  }
+
+  const formatDay = (date) => {
+    const [year, month, day] = date.split('-');
+    return `${day}.${month}.${year}`;
+  };
+  const formatTime = (time) => time === null
+    ? '—'
+    : new Intl.DateTimeFormat('pl-PL', {
+      timeZone: 'Europe/Warsaw',
+      hour: '2-digit',
+      minute: '2-digit',
+    }).format(new Date(time));
+
+  gameAppActivityByDayBody.innerHTML = rows.map(([date, summary]) => `
+    <tr>
+      <td>${formatDay(date)}</td>
+      <td>${summary.firstOpenUnknown ? '—' : statistics.formatNumber(summary.firstOpenCount)}</td>
+      <td>${formatTime(summary.firstOpenTime)}</td>
+      <td>${summary.sessionStartUnknown ? '—' : statistics.formatNumber(summary.sessionStartCount)}</td>
+      <td>${formatTime(summary.sessionStartTime)}</td>
+    </tr>
+  `).join('');
 }
 
 async function loadIndividualAnswersDashboard() {
