@@ -3,21 +3,16 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>36stopni Admin Dashboard, Monetyzacja i Crashlytics</title>
+    <title>MADStat — aktywność, rozgrywka i błędy</title>
     <link rel="icon" type="image/svg+xml" href="./assets/favicon.svg?v=20260506-1" />
     <link rel="stylesheet" href="./src/styles.css?v=20260525-9" />
   </head>
   <body>
     <div class="page-shell">
-      <section class="hero-banner-card" aria-label="Baner STAT_APP">
-        <img
-          src="./assets/statapp-banner-20260525.png"
-          alt="Baner STAT_APP z kluczowymi wskaźnikami: sesje, ARPU, crash rate, retencja i monetyzacja"
-          width="2172"
-          height="724"
-          loading="eager"
-          decoding="async"
-        />
+      <section class="hero-banner-card" aria-label="Raport MADStat">
+        <p class="eyebrow">MADSTAT · 36STOPNI</p>
+        <h1>Aktywność, rozgrywka i błędy</h1>
+        <p>Raport danych z Firebase Analytics, historii gier i Crashlytics.</p>
       </section>
 
       <!-- Command center banner — shown only after login -->
@@ -98,9 +93,9 @@
           <section class="panel-card dashboard-rail">
             <div class="dashboard-rail-copy">
               <p class="eyebrow">Widoki dashboardu</p>
-              <h2>Przełącz źródło danych</h2>
+              <h2>Wybierz raport</h2>
               <p class="hero-copy">
-                Jednym kliknięciem przechodzisz między historią gry, trybami, monetyzacją i panelem błędów Crashlytics.
+                Aktywność aplikacji, zapisane rozgrywki, uruchomienia trybów i zgłoszenia błędów.
               </p>
             </div>
 
@@ -113,8 +108,8 @@
                 aria-selected="true"
                 aria-controls="gamesPanel"
               >
-                <span class="tab-title"><span class="tab-icon" aria-hidden="true">📊</span>Statystyki gry</span>
-                <span class="tab-subtitle">Sesje, odpowiedzi i wyniki</span>
+                <span class="tab-title"><span class="tab-icon" aria-hidden="true">📊</span>Aktywność i rozgrywka</span>
+                <span class="tab-subtitle">Otwarcia, uruchomienia i zapisane gry</span>
               </button>
               <button
                 id="modesTabButton"
@@ -125,11 +120,12 @@
                 aria-controls="modesPanel"
               >
                 <span class="tab-title"><span class="tab-icon" aria-hidden="true">🎮</span>Tryby gry</span>
-                <span class="tab-subtitle">Popularność i udział sesji</span>
+                <span class="tab-subtitle">Liczba uruchomień i rozkład trybów</span>
               </button>
               <button
                 id="analyticsTabButton"
                 class="tab-button"
+                hidden
                 type="button"
                 role="tab"
                 aria-selected="false"
@@ -146,12 +142,13 @@
                 aria-selected="false"
                 aria-controls="crashlyticsPanel"
               >
-                <span class="tab-title"><span class="tab-icon" aria-hidden="true">🧯</span>Crashlytics</span>
-                <span class="tab-subtitle">Issue, fatale i wersje aplikacji</span>
+                <span class="tab-title"><span class="tab-icon" aria-hidden="true">🧯</span>Błędy aplikacji</span>
+                <span class="tab-subtitle">Zgłoszenia, błędy fatalne i wersje</span>
               </button>
               <button
                 id="executiveSummaryTabButton"
                 class="tab-button"
+                hidden
                 type="button"
                 role="tab"
                 aria-selected="false"
@@ -163,6 +160,7 @@
               <button
                 id="adsPerformanceTabButton"
                 class="tab-button"
+                hidden
                 type="button"
                 role="tab"
                 aria-selected="false"
@@ -174,6 +172,7 @@
               <button
                 id="engagementTabButton"
                 class="tab-button"
+                hidden
                 type="button"
                 role="tab"
                 aria-selected="false"
@@ -185,6 +184,7 @@
               <button
                 id="qualityTabButton"
                 class="tab-button"
+                hidden
                 type="button"
                 role="tab"
                 aria-selected="false"
@@ -196,6 +196,7 @@
               <button
                 id="multiphoneTabButton"
                 class="tab-button"
+                hidden
                 type="button"
                 role="tab"
                 aria-selected="false"
@@ -207,6 +208,7 @@
               <button
                 id="individualAnswersTabButton"
                 class="tab-button"
+                hidden
                 type="button"
                 role="tab"
                 aria-selected="false"
@@ -218,6 +220,7 @@
               <button
                 id="releasesTabButton"
                 class="tab-button"
+                hidden
                 type="button"
                 role="tab"
                 aria-selected="false"
@@ -233,9 +236,9 @@
             <section class="panel-card panel-guide">
               <p class="eyebrow">Przewodnik zakładki</p>
               <ul class="panel-guide-list">
-                <li><strong>Co widzisz:</strong> jakość odpowiedzi i końcowe wyniki sesji.</li>
-                <li><strong>Jak czytać:</strong> KPI u góry, potem rozkład odpowiedzi, na końcu historia gier.</li>
-                <li><strong>Kiedy reagować:</strong> gdy rośnie "Oboje nie" lub spada liczba ukończonych gier.</li>
+                <li><strong>Uruchomienia:</strong> first_open oznacza pierwsze otwarcie instalacji, a session_start kolejne sesje z Firebase Analytics.</li>
+                <li><strong>Godziny:</strong> zrzut zawiera liczbę zdarzeń na dzień i czas ostatniego zdarzenia w danym dniu.</li>
+                <li><strong>Czas sesji:</strong> nie jest obecnie zapisywany w danych aplikacji; pokazujemy tylko zapisane wartości.</li>
               </ul>
             </section>
 
@@ -275,12 +278,17 @@
                   <p class="stat-label">Uruchomienia (session_start)</p>
                   <strong id="gameAppSessionCount">—</strong>
                 </article>
+              <article class="stat-card">
+                <p class="stat-label">Czas trwania sesji</p>
+                <strong>Brak pomiaru</strong>
+                <span class="stat-hint">Aktualny zrzut nie zawiera czasu zaangażowania.</span>
+              </article>
               </div>
               <section class="panel-card table-card">
                 <div class="panel-header">
                   <div>
-                    <p class="eyebrow">Dane dzienne</p>
-                    <h3>First open i uruchomienia według daty</h3>
+                    <p class="eyebrow">Dane dzienne · ostatnie 30 dni</p>
+                    <h3>Pierwsze otwarcia i uruchomienia</h3>
                   </div>
                 </div>
                 <div class="table-wrap">
@@ -289,9 +297,9 @@
                       <tr>
                         <th>Data</th>
                         <th>First open</th>
-                        <th>Ostatnia godzina</th>
+                        <th>Ostatnie zdarzenie</th>
                         <th>Session start</th>
-                        <th>Ostatnia godzina</th>
+                        <th>Ostatnie zdarzenie</th>
                       </tr>
                     </thead>
                     <tbody id="gameAppActivityByDayBody">
@@ -385,7 +393,7 @@
                     <dd id="lastRefreshValue">-</dd>
                   </div>
                   <div>
-                    <dt>Liczba pobranych sesji</dt>
+                    <dt>Zapisane gry (rekordy)</dt>
                     <dd id="docsCountValue">0</dd>
                   </div>
                 </dl>
@@ -428,9 +436,9 @@
             <section class="panel-card panel-guide">
               <p class="eyebrow">Przewodnik zakładki</p>
               <ul class="panel-guide-list">
-                <li><strong>Co widzisz:</strong> które tryby są wybierane najczęściej.</li>
-                <li><strong>Jak czytać:</strong> najpierw top tryb i udział, potem tabela z trendem.</li>
-                <li><strong>Kiedy reagować:</strong> gdy wybrany tryb traci udział lub liczba sesji spada.</li>
+                <li><strong>Uruchomienia:</strong> liczba zdarzeń rozpoczęcia trybu zapisanych przez aplikację.</li>
+                <li><strong>Udział:</strong> odsetek uruchomień przypisanych do danego trybu w widocznych danych.</li>
+                <li><strong>Ostatnie uruchomienie:</strong> najnowszy czas przekazany przez źródło danych.</li>
               </ul>
             </section>
 
@@ -493,7 +501,7 @@
               </section>
             </div>
 
-            <section class="panel-card">
+            <section class="panel-card" id="modeManagementPanel" hidden>
               <div class="panel-header">
                 <div>
                   <p class="eyebrow">Zarządzanie danymi</p>
@@ -529,7 +537,6 @@
                 <table>
                   <thead>
                     <tr>
-                      <th>Wybór</th>
                       <th>Tryb</th>
                       <th id="modesTableCountHeader">Sesje</th>
                       <th id="modesTableShareHeader">Udział</th>
@@ -538,8 +545,28 @@
                   </thead>
                   <tbody id="modesTableBody">
                     <tr>
-                      <td colspan="5" class="empty-row">Brak danych o trybach</td>
+                      <td colspan="4" class="empty-row">Brak danych o trybach</td>
                     </tr>
+                  </tbody>
+                </table>
+              </div>
+            </section>
+
+            <section class="panel-card table-card">
+              <div class="panel-header">
+                <div>
+                  <p class="eyebrow">Firebase Analytics / BigQuery · ostatnie 30 dni</p>
+                  <h2>Uruchomienia trybów według dnia</h2>
+                  <p id="modeDailyStatus" class="stat-hint">Pobieram dzienne zdarzenia Analytics…</p>
+                </div>
+              </div>
+              <div class="table-wrap">
+                <table>
+                  <thead>
+                    <tr><th>Data</th><th>Tryb</th><th>Uruchomienia</th><th>Ostatnie zdarzenie</th></tr>
+                  </thead>
+                  <tbody id="modeDailyTableBody">
+                    <tr><td colspan="4" class="empty-row">Ładowanie uruchomień trybów…</td></tr>
                   </tbody>
                 </table>
               </div>

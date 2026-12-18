@@ -159,6 +159,8 @@ const modesTableTitle = document.getElementById('modesTableTitle');
 const modesTableCountHeader = document.getElementById('modesTableCountHeader');
 const modesTableShareHeader = document.getElementById('modesTableShareHeader');
 const modesTableDateHeader = document.getElementById('modesTableDateHeader');
+const modeDailyStatus = document.getElementById('modeDailyStatus');
+const modeDailyTableBody = document.getElementById('modeDailyTableBody');
 const modeSelectVisibleButton = document.getElementById('modeSelectVisibleButton');
 const modeClearSelectionButton = document.getElementById('modeClearSelectionButton');
 const modeDeleteSelectedButton = document.getElementById('modeDeleteSelectedButton');
@@ -253,15 +255,7 @@ const DASHBOARD_STORAGE_KEYS = {
 const ALLOWED_DASHBOARDS = new Set([
   'games',
   'modes',
-  'analytics',
   'crashlytics',
-  'executiveSummary',
-  'adsPerformance',
-  'engagement',
-  'quality',
-  'multiphone',
-  'individualAnswers',
-  'releases',
 ]);
 
 let activeDashboard = restoreActiveDashboard();
@@ -517,17 +511,9 @@ onAuthStateChanged(auth, async (user) => {
 });
 
 const DASHBOARD_LABELS = {
-  games: 'Statystyki gry',
+  games: 'Aktywność i rozgrywka',
   modes: 'Tryby gry',
-  analytics: 'Monetyzacja',
-  crashlytics: 'Crashlytics',
-  executiveSummary: 'Podsumowanie',
-  adsPerformance: 'Reklamy',
-  engagement: 'Zaangażowanie',
-  quality: 'Jakość',
-  multiphone: 'Karty Wariata',
-  individualAnswers: 'Odpowiedzi indywidualne',
-  releases: 'Release Insights',
+  crashlytics: 'Błędy aplikacji',
 };
 
 function setState(state, userEmail) {
@@ -690,6 +676,19 @@ function updateDashboardVisibility() {
   multiphonePanel.hidden = !isMultiphone;
   individualAnswersPanel.hidden = !isIndividualAnswers;
   releasesPanel.hidden = !isReleases;
+
+  // The simplified dashboard exposes only activity, game modes and crashes.
+  // Keep the legacy panels in the DOM for their existing renderers, but never
+  // show the obsolete monetization, ads, retention or admin tools.
+  analyticsPanel.hidden = true;
+  executiveSummaryPanel.hidden = true;
+  adsPerformancePanel.hidden = true;
+  engagementPanel.hidden = true;
+  qualityPanel.hidden = true;
+  multiphonePanel.hidden = true;
+  individualAnswersPanel.hidden = true;
+  releasesPanel.hidden = true;
+  document.getElementById('modeManagementPanel')?.setAttribute('hidden', '');
 
   updateBannerView();
 }
@@ -1055,6 +1054,57 @@ async function loadModesDashboard() {
   pruneModeSelection();
   renderModeManagementPanel();
   modesDocsCountValue.textContent = String(docsCount);
+  await loadModeLaunchesByDay();
+}
+
+async function loadModeLaunchesByDay() {
+  if (!modeDailyStatus || !modeDailyTableBody) return;
+
+  try {
+    const snapshot = await loadSessionEventSnapshot();
+    const grouped = new Map();
+    for (const row of snapshot.rows) {
+      if (statistics.eventName(row) !== 'game_mode_session_started') continue;
+      const params = row.parameters || row.params || {};
+      const mode = normalizeAnalyticsMode(params.mode_id || params.game_mode || params.mode);
+      const date = statistics.day(row.eventDate || row.lastSeen || row.createdAtIso);
+      if (!mode || !date) continue;
+
+      const key = `${date}|${mode}`;
+      const current = grouped.get(key) || { date, mode, count: 0, unknown: false, lastSeen: null };
+      const count = statistics.eventCount(row);
+      if (count === null) current.unknown = true;
+      else current.count += count;
+      const lastSeen = statistics.timestamp(row.lastSeen || row.createdAtIso);
+      if (lastSeen !== null && (current.lastSeen === null || lastSeen > current.lastSeen)) {
+        current.lastSeen = lastSeen;
+      }
+      grouped.set(key, current);
+    }
+
+    const rows = [...grouped.values()].sort((left, right) =>
+      right.date.localeCompare(left.date) || right.count - left.count || left.mode.localeCompare(right.mode));
+    if (!rows.length) {
+      modeDailyTableBody.innerHTML = '<tr><td colspan="4" class="empty-row">Brak zdarzeń rozpoczęcia trybu w ostatnim zrzucie.</td></tr>';
+    } else {
+      modeDailyTableBody.innerHTML = rows.map((row) => {
+        const [year, month, day] = row.date.split('-');
+        const dateLabel = `${day}.${month}.${year}`;
+        const timeLabel = row.lastSeen === null ? '—' : new Intl.DateTimeFormat('pl-PL', {
+          timeZone: 'Europe/Warsaw', hour: '2-digit', minute: '2-digit',
+        }).format(new Date(row.lastSeen));
+        return `<tr><td>${dateLabel}</td><td>${escapeHtml(modeLabel(row.mode))}</td><td>${row.unknown ? '—' : statistics.formatNumber(row.count)}</td><td>${timeLabel}</td></tr>`;
+      }).join('');
+    }
+
+    const syncAt = snapshot.metadata?.completedAt ? formatDate(snapshot.metadata.completedAt) : 'metadane synchronizacji niedostępne';
+    const partial = snapshot.metadata?.isPartial ? ' · eksport częściowy' : '';
+    modeDailyStatus.textContent = `Źródło: analytics_sessions · game_mode_session_started · 30 dni · synchronizacja: ${syncAt}${partial}. Godzina to ostatnie zdarzenie danego dnia i trybu.`;
+  } catch (error) {
+    const code = String(error?.code || '').replace('firestore/', '') || 'odczyt nieudany';
+    modeDailyStatus.textContent = `Nie odczytano analytics_sessions (${code}); sprawdź reguły Firestore.`;
+    modeDailyTableBody.innerHTML = '<tr><td colspan="4" class="empty-row">Brak dostępu do dziennych uruchomień trybów.</td></tr>';
+  }
 }
 
 async function loadAnalyticsDashboard() {
@@ -1660,7 +1710,7 @@ function renderModeBreakdown(sortedModes, totalSessions, source) {
 
 function renderModesTable(modes, totalSessions, source) {
   if (!modes.length) {
-    modesTableBody.innerHTML = `<tr><td colspan="5" class="empty-row">${escapeHtml(modeSourceLabels(source).emptyTable)}</td></tr>`;
+    modesTableBody.innerHTML = `<tr><td colspan="4" class="empty-row">${escapeHtml(modeSourceLabels(source).emptyTable)}</td></tr>`;
     return;
   }
 
@@ -1669,20 +1719,6 @@ function renderModesTable(modes, totalSessions, source) {
 
   modesTableBody.innerHTML = modes
     .map((summary) => {
-      const docIds = summary.docIds || [];
-      const canSelect = isModeStats && docIds.length > 0;
-      const isSelected = canSelect && docIds.every((docId) => modeSelectedDocIds.has(docId));
-      const selectCell = canSelect
-        ? `
-            <input
-              type="checkbox"
-              class="mode-row-select"
-              data-mode-key="${escapeHtml(summary.mode)}"
-              ${isSelected ? 'checked' : ''}
-            />
-          `
-        : '<span class="table-note">-</span>';
-
       if (isModeStats && (summary.playCount > 0 || summary.completedCount > 0)) {
         const starts = summary.playCount || summary.count || 0;
         const completed = summary.completedCount || summary.progress100Count || 0;
@@ -1694,7 +1730,6 @@ function renderModesTable(modes, totalSessions, source) {
         const progressLabel = `${completed} ukończ. | 25/50/75: ${p25}/${p50}/${p75}`;
         return `
           <tr>
-            <td>${selectCell}</td>
             <td>${escapeHtml(modeLabel(summary.mode))}</td>
             <td>${starts} <span class="cell-sub">(${startedLabel})</span></td>
             <td>${completionPct}% <span class="cell-sub">(${progressLabel})</span></td>
@@ -1706,7 +1741,6 @@ function renderModesTable(modes, totalSessions, source) {
       const percentage = Math.round((summary.count / totalSessions) * 100);
       return `
         <tr>
-          <td>${selectCell}</td>
           <td>${escapeHtml(modeLabel(summary.mode))}</td>
           <td>${summary.count} ${countLabel(summary.count)}</td>
           <td>${percentage}%</td>
