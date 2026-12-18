@@ -743,6 +743,7 @@
           <section id="executiveSummaryPanel" class="dashboard-panel" hidden>
             <section class="panel-card panel-guide">
               <p class="eyebrow">Przewodnik zakładki</p>
+              <p class="stat-hint">DAU i retencja w tym podsumowaniu dotyczą wyłącznie zapisów w game_history. Uruchomienia aplikacji first_open i session_start sprawdzisz w Release Insights.</p>
               <ul class="panel-guide-list">
                 <li><strong>Co widzisz:</strong> kluczowe KPI biznesowe w jednym miejscu.</li>
                 <li><strong>Jak czytać:</strong> najpierw DAU/ARPU/crash rate, potem trend revenue i źródła przychodu.</li>
@@ -752,11 +753,11 @@
 
             <div class="stats-grid">
               <article class="stat-card">
-                <p class="stat-label">DAU (30 dni)</p>
+                <p class="stat-label">Gracze zapisani dzisiaj (game_history)</p>
                 <strong id="summaryDAU">0</strong>
               </article>
               <article class="stat-card">
-                <p class="stat-label">ARPU (30 dni)</p>
+                <p class="stat-label">Średnio / dzień z danymi (USD)</p>
                 <strong id="summaryARPU">$0</strong>
               </article>
               <article class="stat-card">
@@ -904,6 +905,7 @@
           <section id="engagementPanel" class="dashboard-panel" hidden>
             <section class="panel-card panel-guide">
               <p class="eyebrow">Przewodnik zakładki</p>
+              <p class="stat-hint">Te wskaźniki dotyczą zapisów w game_history, nie wszystkich uruchomień aplikacji. Pełne session_start i first_open według kampanii są w Release Insights.</p>
               <ul class="panel-guide-list">
                 <li><strong>Co widzisz:</strong> aktywność użytkowników i retencję.</li>
                 <li><strong>Jak czytać:</strong> DAU/MAU, potem długość sesji, na końcu powroty i churn.</li>
@@ -913,19 +915,19 @@
 
             <div class="stats-grid">
               <article class="stat-card">
-                <p class="stat-label">DAU</p>
+                <p class="stat-label">Unikalni w game_history (dzisiaj)</p>
                 <strong id="engDAU">0</strong>
               </article>
               <article class="stat-card">
-                <p class="stat-label">MAU</p>
+                <p class="stat-label">Unikalni w game_history (30d)</p>
                 <strong id="engMAU">0</strong>
               </article>
               <article class="stat-card">
-                <p class="stat-label">Avg session (min)</p>
+                <p class="stat-label">Długość zapisana (min)</p>
                 <strong id="engAvgSession">0</strong>
               </article>
               <article class="stat-card">
-                <p class="stat-label">Sessions per user</p>
+                <p class="stat-label">Sesje gry / gracz</p>
                 <strong id="engSessionsPerUser">0</strong>
               </article>
             </div>
@@ -961,8 +963,8 @@
               <section class="panel-card">
                 <div class="panel-header">
                   <div>
-                    <p class="eyebrow">Trend DAU</p>
-                    <h2>Dzienne active users (7 dni)</h2>
+                    <p class="eyebrow">Trend game_history</p>
+                    <h2>Unikalni gracze zapisanych gier (7 dni)</h2>
                   </div>
                 </div>
                 <div id="dauTrendChart" class="mini-chart"></div>
@@ -1336,6 +1338,32 @@
               </div>
             </section>
 
+            <section class="panel-card table-card">
+              <div class="panel-header">
+                <div>
+                  <p class="eyebrow">Pozyskanie</p>
+                  <h2>Instalacje i sesje według kampanii</h2>
+                  <p id="relCampaignStatus" class="stat-hint">Źródło: Firebase Analytics / BigQuery; zakres 30 dni.</p>
+                  <p class="stat-hint">Brak kampanii oznacza brak przypisania w Analytics. Koszt, CPA i ROAS wymagają danych Google Ads, których ten raport nie zawiera.</p>
+                </div>
+              </div>
+              <div class="table-wrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Kampania</th>
+                      <th>Źródło / medium</th>
+                      <th>Pierwsze otwarcia</th>
+                      <th>Sesje aplikacji</th>
+                    </tr>
+                  </thead>
+                  <tbody id="relCampaignTableBody">
+                    <tr><td colspan="4" class="empty-row">Załaduj dane Analytics.</td></tr>
+                  </tbody>
+                </table>
+              </div>
+            </section>
+
             <section class="panel-card insight-card">
               <div class="panel-header">
                 <div>
@@ -1352,6 +1380,7 @@
           <section id="qualityPanel" class="dashboard-panel" hidden>
             <section class="panel-card panel-guide">
               <p class="eyebrow">Przewodnik zakładki</p>
+              <p class="stat-hint">Crashlytics zapisuje agregaty issue, a game_history nie obejmuje wszystkich uruchomień aplikacji; dlatego z tych danych nie da się rzetelnie policzyć crash rate.</p>
               <ul class="panel-guide-list">
                 <li><strong>Co widzisz:</strong> stabilność techniczną i wydajność aplikacji.</li>
                 <li><strong>Jak czytać:</strong> crash rate + fatale, potem latency i users affected.</li>
@@ -1373,7 +1402,7 @@
                 <strong id="qualityLatency">0</strong>
               </article>
               <article class="stat-card">
-                <p class="stat-label">Users affected</p>
+                <p class="stat-label">Affected users na issue (mogą się powtarzać)</p>
                 <strong id="qualityUsersAffected">0</strong>
               </article>
             </div>
@@ -1382,8 +1411,8 @@
               <section class="panel-card">
                 <div class="panel-header">
                   <div>
-                    <p class="eyebrow">Trend crashów</p>
-                    <h2>Crash rate (7 dni)</h2>
+                    <p class="eyebrow">Issue ostatnio widziane</p>
+                    <h2>Ostatnie aktualizacje issue (7 dni)</h2>
                   </div>
                 </div>
                 <div id="crashTrendChart" class="mini-chart"></div>
@@ -1431,6 +1460,6 @@
       </main>
     </div>
 
-    <script type="module" src="./src/app.js?v=20260525-7"></script>
+    <script type="module" src="./src/app.js?v=20261218-1"></script>
   </body>
 </html>

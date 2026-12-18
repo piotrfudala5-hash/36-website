@@ -27,6 +27,7 @@ import {
 } from 'https://www.gstatic.com/firebasejs/11.7.3/firebase-functions.js';
 
 import { adminAccess, dashboardCollections, firebaseConfig } from './firebase-config.js';
+import * as statistics from './statistics.mjs';
 
 // === DIAGNOSTIC: catch every unhandled error/rejection so nothing is silent ===
 window.addEventListener('error', (e) => {
@@ -120,6 +121,8 @@ const relRegressionVersion = document.getElementById('relRegressionVersion');
 const relAdoptionList = document.getElementById('relAdoptionList');
 const relQualityChart = document.getElementById('relQualityChart');
 const relVersionsTableBody = document.getElementById('relVersionsTableBody');
+const relCampaignTableBody = document.getElementById('relCampaignTableBody');
+const relCampaignStatus = document.getElementById('relCampaignStatus');
 const relInsights = document.getElementById('relInsights');
 const adminEmailValue = document.getElementById('adminEmailValue');
 const lastRefreshValue = document.getElementById('lastRefreshValue');
@@ -895,7 +898,9 @@ async function loadModesDashboard() {
   let analyticsModeDocs = 0;
 
   if (dashboardCollections.modeStats) {
-    const modeStatRows = await loadCollectionRows(dashboardCollections.modeStats);
+    const modeStatRows = statistics.selectModeRows(activeAnalyticsSnapshot(
+      await loadCollectionRows(dashboardCollections.modeStats),
+    ));
     modeStatDocs = modeStatRows.length;
     const fallbackSummary = summarizeModeStatRows(modeStatRows);
 
@@ -952,21 +957,33 @@ async function loadAnalyticsDashboard() {
 
 async function loadFirstAvailableCollectionRows(collectionNames) {
   let firstRows = [];
+  let firstRawRows = [];
   let firstCollectionName = '';
 
   for (const collectionName of collectionNames) {
-    const rows = await loadCollectionRows(collectionName);
+    const rawRows = await loadCollectionRows(collectionName);
+    const rows = activeAnalyticsSnapshot(rawRows);
     if (!firstCollectionName) {
       firstCollectionName = collectionName;
       firstRows = rows;
+      firstRawRows = rawRows;
     }
 
     if (rows.length) {
-      return { collectionName, rows };
+      return { collectionName, rows, rawRows };
+    }
+
+    // An empty, published BigQuery snapshot is authoritative too. Do not fall
+    // through to stale legacy documents when the current snapshot has no rows.
+    if (rawRows.some((row) =>
+      (row.kind === 'sync-metadata' || row.id === '__analytics_sync__')
+      && row.latestBatchId,
+    )) {
+      return { collectionName, rows, rawRows };
     }
   }
 
-  return { collectionName: firstCollectionName, rows: firstRows };
+  return { collectionName: firstCollectionName, rows: firstRows, rawRows: firstRawRows };
 }
 
 function getAnalyticsCollectionCandidates() {
@@ -1002,6 +1019,10 @@ async function loadCollectionRows(collectionName) {
   }
 
   return rows;
+}
+
+function activeAnalyticsSnapshot(rows) {
+  return statistics.activeSnapshot(Array.isArray(rows) ? rows : []);
 }
 
 function renderStats(rows) {
@@ -1200,19 +1221,33 @@ function renderAnalyticsStats(rows) {
     purchaseSuccesses: 0,
     adTouches: 0,
   };
+  const unknownTotals = new Set();
 
   let topEvent = null;
   let latestEvent = null;
 
   for (const row of rows) {
-    totals.events += row.eventCount;
+    if (row.eventCount === null || row.eventCount === undefined) {
+      unknownTotals.add('events');
+      if (row.eventName === 'paywall_view') unknownTotals.add('paywallViews');
+      if (row.eventName === 'purchase_success' || row.eventName === 'purchase_restored') {
+        unknownTotals.add('purchaseSuccesses');
+      }
+      if ([
+        'rewarded_offer_view', 'rewarded_started', 'rewarded_earned',
+        'rewarded_failed', 'rewarded_skipped', 'interstitial_requested',
+        'interstitial_shown', 'interstitial_skipped',
+      ].includes(row.eventName)) unknownTotals.add('adTouches');
+    } else {
+      totals.events += row.eventCount;
+    }
 
     if (row.eventName === 'paywall_view') {
-      totals.paywallViews += row.eventCount;
+      if (row.eventCount !== null) totals.paywallViews += row.eventCount;
     }
 
     if (row.eventName === 'purchase_success' || row.eventName === 'purchase_restored') {
-      totals.purchaseSuccesses += row.eventCount;
+      if (row.eventCount !== null) totals.purchaseSuccesses += row.eventCount;
     }
 
     if (
@@ -1225,10 +1260,10 @@ function renderAnalyticsStats(rows) {
       || row.eventName === 'interstitial_shown'
       || row.eventName === 'interstitial_skipped'
     ) {
-      totals.adTouches += row.eventCount;
+      if (row.eventCount !== null) totals.adTouches += row.eventCount;
     }
 
-    if (!topEvent || row.eventCount > topEvent.eventCount) {
+    if (!topEvent || (row.eventCount ?? -1) > (topEvent.eventCount ?? -1)) {
       topEvent = row;
     }
 
@@ -1237,10 +1272,10 @@ function renderAnalyticsStats(rows) {
     }
   }
 
-  analyticsTotalEventsCount.textContent = String(totals.events);
-  analyticsEventTypesCount.textContent = String(totals.paywallViews);
-  analyticsModeOpenCount.textContent = String(totals.purchaseSuccesses);
-  analyticsUniqueModesCount.textContent = String(totals.adTouches);
+  analyticsTotalEventsCount.textContent = unknownTotals.has('events') ? '—' : String(totals.events);
+  analyticsEventTypesCount.textContent = unknownTotals.has('paywallViews') ? '—' : String(totals.paywallViews);
+  analyticsModeOpenCount.textContent = unknownTotals.has('purchaseSuccesses') ? '—' : String(totals.purchaseSuccesses);
+  analyticsUniqueModesCount.textContent = unknownTotals.has('adTouches') ? '—' : String(totals.adTouches);
   analyticsTopEventValue.textContent = topEvent ? analyticsEventLabel(topEvent.eventName) : '-';
   analyticsLatestEventValue.textContent = latestEvent ? formatDate(latestEvent.lastSeenRaw) : '-';
 }
@@ -1257,8 +1292,8 @@ function renderAnalyticsHighlights(rows) {
       const category = analyticsCategory(row.eventName);
       const categoryBadge = renderBadge(category, analyticsCategoryLabel(category));
       const meta = [
-        `${row.eventCount} zdarzeń`,
-        `${row.userCount} użytk.`,
+        `${row.eventCount === null ? '—' : row.eventCount} zdarzeń`,
+        `${row.userCount === null ? '—' : row.userCount} użytk.`,
         analyticsDimensionLabel(row),
       ].filter(Boolean).join(' • ');
 
@@ -1290,8 +1325,8 @@ function renderAnalyticsTable(rows) {
           <div class="table-note">${escapeHtml(row.eventName)}</div>
         </td>
         <td>${escapeHtml(analyticsDimensionLabel(row) || '-')}</td>
-        <td>${escapeHtml(String(row.eventCount))}</td>
-        <td>${escapeHtml(String(row.userCount))}</td>
+        <td>${escapeHtml(row.eventCount === null ? '—' : String(row.eventCount))}</td>
+        <td>${escapeHtml(row.userCount === null ? '—' : String(row.userCount))}</td>
         <td>${formatDate(row.lastSeenRaw)}</td>
       </tr>
     `)
@@ -1346,6 +1381,14 @@ function summarizeModeStatRows(rows) {
 
   for (const row of rows) {
     const mode = normalizeModeStatMode(row);
+    const rawOpenCount = Math.max(toNumber(pickValue(row, [['openCount'], ['open_count']])), 0);
+    const rawCompletedCount = Math.max(toNumber(pickValue(row, [['completedCount'], ['completed_count']])), 0);
+    const rawProgress25Count = Math.max(toNumber(pickValue(row, [['progress25Count'], ['progress_25_count']])), 0);
+    const rawProgress50Count = Math.max(toNumber(pickValue(row, [['progress50Count'], ['progress_50_count']])), 0);
+    const rawProgress75Count = Math.max(toNumber(pickValue(row, [['progress75Count'], ['progress_75_count']])), 0);
+    const rawProgress100Count = Math.max(toNumber(pickValue(row, [['progress100Count'], ['progress_100_count']])), 0);
+    // Historical mode_play_stats documents used count/sessionCount instead of
+    // playCount. Normalize both formats so old starts stay visible.
     const count = resolveModeStatCount(row);
 
     if (!mode || count <= 0) {
@@ -1370,16 +1413,24 @@ function summarizeModeStatRows(rows) {
       count: 0,
       openCount: 0,
       playCount: 0,
+      completedCount: 0,
+      progress25Count: 0,
+      progress50Count: 0,
+      progress75Count: 0,
+      progress100Count: 0,
       latestRaw: null,
       docIds: [],
     };
 
     current.count += count;
-
-    const rawOpenCount = toNumber(pickValue(row, [['openCount'], ['open_count']])) || 0;
-    const rawPlayCount = toNumber(pickValue(row, [['playCount'], ['play_count']])) || 0;
     current.openCount += rawOpenCount;
-    current.playCount += rawPlayCount;
+    // Use the normalized total so mixed old/new records aren't undercounted.
+    current.playCount += count;
+    current.completedCount += rawCompletedCount;
+    current.progress25Count += rawProgress25Count;
+    current.progress50Count += rawProgress50Count;
+    current.progress75Count += rawProgress75Count;
+    current.progress100Count += rawProgress100Count;
 
     const docId = String(row.id || '').trim();
     if (docId && !current.docIds.includes(docId)) {
@@ -1389,6 +1440,7 @@ function summarizeModeStatRows(rows) {
     const latestRaw = pickValue(row, [
       ['lastSeen'],
       ['lastPlayedAt'],
+      ['lastProgressAt'],
       ['lastOpenedAt'],
       ['updatedAt'],
       ['createdAt'],
@@ -1503,17 +1555,21 @@ function renderModesTable(modes, totalSessions, source) {
           `
         : '<span class="table-note">-</span>';
 
-      if (isModeStats && (summary.openCount > 0 || summary.playCount > 0)) {
-        const opens = summary.openCount;
-        const plays = summary.playCount;
-        const convPct = opens > 0 ? Math.round((plays / opens) * 100) : 0;
-        const playsLabel = plays === 1 ? '1 start' : plays < 5 ? `${plays} starty` : `${plays} startow`;
+      if (isModeStats && (summary.playCount > 0 || summary.completedCount > 0)) {
+        const starts = summary.playCount || summary.count || 0;
+        const completed = summary.completedCount || summary.progress100Count || 0;
+        const completionPct = starts > 0 ? Math.round((completed / starts) * 100) : 0;
+        const p25 = summary.progress25Count || 0;
+        const p50 = summary.progress50Count || 0;
+        const p75 = summary.progress75Count || 0;
+        const startedLabel = starts === 1 ? '1 start' : starts < 5 ? `${starts} starty` : `${starts} startów`;
+        const progressLabel = `${completed} ukończ. | 25/50/75: ${p25}/${p50}/${p75}`;
         return `
           <tr>
             <td>${selectCell}</td>
             <td>${escapeHtml(modeLabel(summary.mode))}</td>
-            <td>${opens}</td>
-            <td>${convPct}% <span class="cell-sub">(${playsLabel})</span></td>
+            <td>${starts} <span class="cell-sub">(${startedLabel})</span></td>
+            <td>${completionPct}% <span class="cell-sub">(${progressLabel})</span></td>
             <td>${formatDate(summary.latestRaw)}</td>
           </tr>
         `;
@@ -1585,24 +1641,13 @@ function normalizeModeStatMode(row) {
 }
 
 function resolveModeStatCount(row) {
-  const directCount = toNumber(pickValue(row, [
-    ['count'],
-    ['sessionCount'],
-    ['sessions'],
-    ['total'],
-    ['plays'],
+  const playCount = toNumber(pickValue(row, [
     ['playCount'],
     ['play_count'],
-    ['totalCount'],
-    ['total_count'],
-    ['openCount'],
-    ['open_count'],
-    ['playOpenCount'],
-    ['value'],
   ]));
 
-  if (directCount > 0) {
-    return directCount;
+  if (playCount > 0) {
+    return playCount;
   }
 
   const languageCounts = pickValue(row, [
@@ -1618,6 +1663,21 @@ function resolveModeStatCount(row) {
     if (nestedCount > 0) {
       return nestedCount;
     }
+  }
+
+  const legacyCount = toNumber(pickValue(row, [
+    ['count'],
+    ['sessionCount'],
+    ['sessions'],
+    ['total'],
+    ['plays'],
+    ['totalCount'],
+    ['total_count'],
+    ['value'],
+  ]));
+
+  if (legacyCount > 0) {
+    return legacyCount;
   }
 
   return 0;
@@ -1689,7 +1749,23 @@ function analyticsEventCountLabel(count) {
 }
 
 function modeCountLabel(source) {
-  return source === 'analytics' ? analyticsEventCountLabel : sessionCountLabel;
+  if (source === 'analytics') return analyticsEventCountLabel;
+  if (source === 'mode-stats') return modeStartCountLabel;
+  return sessionCountLabel;
+}
+
+function modeStartCountLabel(count) {
+  if (count === 1) {
+    return 'start';
+  }
+
+  const lastTwoDigits = count % 100;
+  const lastDigit = count % 10;
+  if (lastDigit >= 2 && lastDigit <= 4 && (lastTwoDigits < 12 || lastTwoDigits > 14)) {
+    return 'starty';
+  }
+
+  return 'startów';
 }
 
 function modeSourceLabels(source) {
@@ -1723,12 +1799,12 @@ function modeSourceLabels(source) {
 
   if (source === 'mode-stats') {
     return {
-      sessionsLabel: 'Sesje z trybem',
+      sessionsLabel: 'Starty trybów',
       missingLabel: 'Brak trybu',
       docsLabel: 'Pobrane podsumowania',
-      tableTitle: 'Przejście: otwarcie -> start',
-      tableCountHeader: 'Otwarcia',
-      tableShareHeader: 'Skuteczność startu',
+      tableTitle: 'Start i progres sesji',
+      tableCountHeader: 'Starty',
+      tableShareHeader: 'Ukończenia / progres',
       tableDateHeader: 'Ostatnia aktualizacja',
       emptyBreakdown: 'Brak danych o trybach w podsumowaniach',
       emptyTable: 'Brak danych o trybach w podsumowaniach',
@@ -1775,16 +1851,23 @@ function renderCrashStats(rows) {
   let latestCrash = null;
   let latestVersion = '-';
   let topIssue = null;
+  let hasUnknownEventCounts = false;
+  let hasUnknownAffectedUsers = false;
+  let hasUnknownFatalCounts = false;
 
   for (const row of rows) {
-    totals.events += row.eventCount;
-    totals.users += row.affectedUsers;
+    if (row.eventCount === null) hasUnknownEventCounts = true;
+    else totals.events += row.eventCount;
+    if (row.affectedUsers === null) hasUnknownAffectedUsers = true;
+    else totals.users += row.affectedUsers;
 
-    if (row.isFatal) {
+    if (row.isFatal === true) {
       totals.fatal += 1;
+    } else if (row.isFatal === null || row.isFatal === undefined) {
+      hasUnknownFatalCounts = true;
     }
 
-    if (!topIssue || row.eventCount > topIssue.eventCount) {
+    if (!topIssue || (row.eventCount ?? -1) > (topIssue.eventCount ?? -1)) {
       topIssue = row;
     }
 
@@ -1795,9 +1878,9 @@ function renderCrashStats(rows) {
   }
 
   crashIssueCount.textContent = String(totals.issues);
-  fatalCrashCount.textContent = String(totals.fatal);
-  crashEventCount.textContent = String(totals.events);
-  crashUsersCount.textContent = String(totals.users);
+  fatalCrashCount.textContent = hasUnknownFatalCounts ? '—' : String(totals.fatal);
+  crashEventCount.textContent = hasUnknownEventCounts ? '—' : String(totals.events);
+  crashUsersCount.textContent = hasUnknownAffectedUsers ? '—' : String(totals.users);
   topCrashValue.textContent = topIssue ? truncateText(topIssue.title, 56) : '-';
   latestCrashValue.textContent = latestCrash ? formatDate(latestCrash.lastSeenRaw) : '-';
   latestCrashVersionValue.textContent = latestVersion;
@@ -1811,13 +1894,13 @@ function renderTopCrashes(rows) {
 
   topCrashesList.innerHTML = rows
     .slice()
-    .sort((left, right) => right.eventCount - left.eventCount)
+    .sort((left, right) => (right.eventCount ?? -1) - (left.eventCount ?? -1))
     .slice(0, 5)
     .map((row) => {
-      const severity = renderBadge(row.isFatal ? 'fatal' : 'nonfatal', row.isFatal ? 'Fatal' : 'Non-fatal');
+      const severity = renderCrashSeverity(row.isFatal);
       const meta = [
-        `${row.eventCount} zdarzeń`,
-        `${row.affectedUsers} użytk.`,
+        `${row.eventCount === null ? '—' : row.eventCount} zdarzeń`,
+        `${row.affectedUsers === null ? '—' : row.affectedUsers} użytk.`,
         row.appVersion || 'wersja -',
         row.environmentLabel,
       ].join(' • ');
@@ -1851,17 +1934,19 @@ function renderCrashGroups(rows) {
 
   crashGroupsList.innerHTML = groups
     .map((group) => {
-      const severityLabel = group.fatalCount > 0
-        ? (group.nonFatalCount > 0 ? 'Fatal + non-fatal' : 'Fatal')
-        : 'Non-fatal';
+      const severityParts = [];
+      if (group.fatalCount > 0) severityParts.push('Fatal');
+      if (group.nonFatalCount > 0) severityParts.push('Non-fatal');
+      if (group.unknownFatalCount > 0) severityParts.push('Nieznane');
+      const severityLabel = severityParts.join(' + ') || 'Nieznane';
       const severityBadge = renderBadge(
-        group.fatalCount > 0 ? 'fatal' : 'nonfatal',
+        group.fatalCount > 0 ? 'fatal' : group.nonFatalCount > 0 ? 'nonfatal' : 'pending',
         severityLabel,
       );
 
       const meta = [
-        `${group.eventCount} zdarzeń`,
-        `${group.affectedUsers} użytk.`,
+        `${statistics.formatNumber(group.eventCount)} zdarzeń`,
+        `${statistics.formatNumber(group.affectedUsers)} użytk.`,
         `${group.issueCount} zgłoszeń`,
       ].join(' • ');
 
@@ -1889,9 +1974,9 @@ function renderCrashGroups(rows) {
 function compareCrashGroup(left, right, sortBy) {
   if (sortBy === 'users') {
     if (right.affectedUsers !== left.affectedUsers) {
-      return right.affectedUsers - left.affectedUsers;
+      return (right.affectedUsers ?? -1) - (left.affectedUsers ?? -1);
     }
-    return right.eventCount - left.eventCount;
+    return (right.eventCount ?? -1) - (left.eventCount ?? -1);
   }
 
   if (sortBy === 'latest') {
@@ -1899,11 +1984,11 @@ function compareCrashGroup(left, right, sortBy) {
     if (timestampDiff !== 0) {
       return timestampDiff;
     }
-    return right.eventCount - left.eventCount;
+    return (right.eventCount ?? -1) - (left.eventCount ?? -1);
   }
 
   if (right.eventCount !== left.eventCount) {
-    return right.eventCount - left.eventCount;
+    return (right.eventCount ?? -1) - (left.eventCount ?? -1);
   }
 
   return getTimestampValue(right.lastSeenRaw) - getTimestampValue(left.lastSeenRaw);
@@ -1936,16 +2021,21 @@ function summarizeCrashGroups(rows, groupBy = 'signature') {
       signature: crashSignature(row),
       eventCount: 0,
       affectedUsers: 0,
+      hasUnknownEventCount: false,
+      hasUnknownAffectedUsers: false,
       issueIds: new Set(),
       versions: new Set(),
       platforms: new Set(),
       fatalCount: 0,
       nonFatalCount: 0,
+      unknownFatalCount: 0,
       lastSeenRaw: null,
     };
 
-    current.eventCount += Math.max(toNumber(row.eventCount), 0);
-    current.affectedUsers += Math.max(toNumber(row.affectedUsers), 0);
+    if (row.eventCount === null) current.hasUnknownEventCount = true;
+    else current.eventCount += Math.max(toNumber(row.eventCount), 0);
+    if (row.affectedUsers === null) current.hasUnknownAffectedUsers = true;
+    else current.affectedUsers += Math.max(toNumber(row.affectedUsers), 0);
     current.issueIds.add(String(row.issueId || ''));
 
     if (row.appVersion) {
@@ -1957,10 +2047,12 @@ function summarizeCrashGroups(rows, groupBy = 'signature') {
       current.platforms.add(platformLabel);
     }
 
-    if (row.isFatal) {
+    if (row.isFatal === true) {
       current.fatalCount += 1;
-    } else {
+    } else if (row.isFatal === false) {
       current.nonFatalCount += 1;
+    } else {
+      current.unknownFatalCount += 1;
     }
 
     if (getTimestampValue(row.lastSeenRaw) > getTimestampValue(current.lastSeenRaw)) {
@@ -1973,13 +2065,14 @@ function summarizeCrashGroups(rows, groupBy = 'signature') {
   return [...groups.values()].map((group) => ({
     title: group.title,
     signature: group.signature,
-    eventCount: group.eventCount,
-    affectedUsers: group.affectedUsers,
+    eventCount: group.hasUnknownEventCount ? null : group.eventCount,
+    affectedUsers: group.hasUnknownAffectedUsers ? null : group.affectedUsers,
     issueCount: group.issueIds.size,
     versions: [...group.versions].slice(0, 4),
     platforms: [...group.platforms],
     fatalCount: group.fatalCount,
     nonFatalCount: group.nonFatalCount,
+    unknownFatalCount: group.unknownFatalCount,
     lastSeenRaw: group.lastSeenRaw,
   }));
 }
@@ -1996,7 +2089,7 @@ function crashGroupKey(row, groupBy) {
   }
 
   if (groupBy === 'severity') {
-    return row.isFatal ? 'severity:fatal' : 'severity:nonfatal';
+    return row.isFatal === true ? 'severity:fatal' : row.isFatal === false ? 'severity:nonfatal' : 'severity:unknown';
   }
 
   return `signature:${crashSignature(row)}`;
@@ -2013,7 +2106,7 @@ function crashGroupTitle(row, groupBy) {
   }
 
   if (groupBy === 'severity') {
-    return row.isFatal ? 'Błędy fatalne' : 'Błędy non-fatal';
+    return row.isFatal === true ? 'Błędy fatalne' : row.isFatal === false ? 'Błędy non-fatal' : 'Nieznana waga';
   }
 
   return row.title;
@@ -2176,13 +2269,13 @@ function renderIndividualAnswersTable(rows) {
   iaTableBody.innerHTML = rows
     .map((row) => {
       const isSelected = row.docId ? iaSelectedDocIds.has(row.docId) : false;
-      const session = row.sessionId || row.roomId || '�';
+      const session = row.sessionId || row.roomId || '—';
       const roundLabel = row.totalRounds > 0
         ? `${row.roundIndex + 1}/${row.totalRounds}`
         : String(row.roundIndex + 1);
-      const playerName = row.playerName || row.playerId || '�';
-      const visionValue = row.visionText || row.visionId || '�';
-      const answerValue = row.answerText || row.elementId || '�';
+      const playerName = row.playerName || row.playerId || '—';
+      const visionValue = row.visionText || row.visionId || '—';
+      const answerValue = row.answerText || row.elementId || '—';
       const answerType = renderBadge(
         individualAnswerTypeBadge(row.answerType),
         individualAnswerTypeLabel(row.answerType),
@@ -2256,7 +2349,7 @@ function renderCrashTable(rows) {
 
   crashTableBody.innerHTML = rows
     .map((row) => {
-      const severity = renderBadge(row.isFatal ? 'fatal' : 'nonfatal', row.isFatal ? 'Fatal' : 'Non-fatal');
+      const severity = renderCrashSeverity(row.isFatal);
       const platform = renderBadge(platformBadgeClass(row.platform), row.environmentLabel);
 
       return `
@@ -2268,8 +2361,8 @@ function renderCrashTable(rows) {
             <div class="table-note">${escapeHtml(row.subtitle)}</div>
           </td>
           <td>${severity}</td>
-          <td>${escapeHtml(String(row.eventCount))}</td>
-          <td>${escapeHtml(String(row.affectedUsers))}</td>
+          <td>${statistics.formatNumber(row.eventCount)}</td>
+          <td>${statistics.formatNumber(row.affectedUsers)}</td>
           <td>${escapeHtml(row.appVersion || '-')}</td>
           <td>${platform}</td>
         </tr>
@@ -2311,20 +2404,10 @@ function normalizeAnalyticsRow(docId, data) {
     ['reason'],
   ]) || inferredParameter.value || '(all)');
 
-  const directEventCount = toNumber(pickValueFromSources(sources, [
-    ['eventCount'],
-    ['count'],
-    ['events'],
-    ['total'],
-  ]));
-
-  const directUserCount = toNumber(pickValueFromSources(sources, [
-    ['userCount'],
-    ['affectedUsers'],
-    ['users'],
-    ['user_count'],
-  ]));
-
+  const eventCount = resolveAnalyticsEventCount(sources);
+  const directUserCountValue = pickValueFromSources(sources, [
+    ['userCount'], ['affectedUsers'], ['users'], ['user_count'],
+  ]);
   const userIdentity = pickValueFromSources(sources, [
     ['userId'],
     ['user_id'],
@@ -2336,14 +2419,17 @@ function normalizeAnalyticsRow(docId, data) {
     ['installationId'],
     ['installation_id'],
   ]);
+  const userCount = directUserCountValue !== undefined
+    ? Math.max(toNumber(directUserCountValue), 0)
+    : eventCount === 0 ? 0 : userIdentity && eventCount > 0 ? 1 : null;
 
   return {
     eventName,
     parameterKey,
     parameterValue,
-    eventCount: directEventCount > 0 ? directEventCount : 1,
-    userCount: directUserCount > 0 ? directUserCount : 1,
-    userIdentity: userIdentity ? String(userIdentity) : '',
+    eventCount,
+    userCount,
+    userIdentity: userIdentity && eventCount > 0 ? String(userIdentity) : '',
     lastSeenRaw: pickValueFromSources(sources, [
       ['lastSeen'],
       ['createdAt'],
@@ -2352,6 +2438,42 @@ function normalizeAnalyticsRow(docId, data) {
       ['syncedAt'],
     ]),
   };
+}
+
+function resolveAnalyticsEventCount(rowOrSources) {
+  const sources = Array.isArray(rowOrSources)
+    ? rowOrSources.filter(Boolean)
+    : [rowOrSources, rowOrSources?.parameters, rowOrSources?.params, rowOrSources?.metadata].filter(Boolean);
+  const countValue = pickValueFromSources(sources, [
+    ['eventCount'], ['event_count'], ['count'], ['events'], ['total'],
+  ]);
+
+  if (countValue !== undefined) {
+    const parsedCount = statistics.finite(countValue);
+    return parsedCount === null ? null : Math.max(parsedCount, 0);
+  }
+
+  const isAggregate = sources.some((source) =>
+    source.syncSource === 'bigquery-analytics-sync'
+    || Boolean(source.syncBatchId)
+    || Boolean(source.sourceDataset),
+  );
+  if (isAggregate) return null;
+
+  const eventIdentity = pickValueFromSources(sources, [
+    ['eventId'], ['event_id'], ['eventUuid'], ['event_uuid'],
+  ]);
+  const eventTimestamp = pickValueFromSources(sources, [
+    ['eventTimestamp'], ['event_timestamp'], ['eventTime'], ['event_time'],
+    ['timestamp'], ['createdAtIso'], ['createdAt'],
+  ]);
+  const eventName = pickValueFromSources(sources, [['eventName'], ['event_name'], ['name']]);
+
+  return eventIdentity || (eventName && eventTimestamp) ? 1 : null;
+}
+
+function analyticsEventCountOrZero(row) {
+  return resolveAnalyticsEventCount(row) ?? 0;
 }
 
 function aggregateAnalyticsRows(rows) {
@@ -2366,13 +2488,21 @@ function aggregateAnalyticsRows(rows) {
       eventCount: 0,
       userCount: 0,
       userIdentitySet: new Set(),
+      hasUnknownEventCount: false,
+      hasUnknownUserCount: false,
       lastSeenRaw: null,
     };
 
-    current.eventCount += Math.max(toNumber(row.eventCount), 0);
+    if (row.eventCount === null || row.eventCount === undefined) {
+      current.hasUnknownEventCount = true;
+    } else {
+      current.eventCount += Math.max(toNumber(row.eventCount), 0);
+    }
 
     if (row.userIdentity) {
       current.userIdentitySet.add(row.userIdentity);
+    } else if (row.userCount === null || row.userCount === undefined) {
+      current.hasUnknownUserCount = true;
     } else {
       current.userCount += Math.max(toNumber(row.userCount), 0);
     }
@@ -2388,8 +2518,8 @@ function aggregateAnalyticsRows(rows) {
     eventName: row.eventName,
     parameterKey: row.parameterKey,
     parameterValue: row.parameterValue,
-    eventCount: row.eventCount,
-    userCount: row.userIdentitySet.size || row.userCount,
+    eventCount: row.hasUnknownEventCount ? null : row.eventCount,
+    userCount: row.hasUnknownUserCount ? null : (row.userIdentitySet.size || row.userCount),
     lastSeenRaw: row.lastSeenRaw,
   }));
 }
@@ -2431,6 +2561,12 @@ function resultLabel(value) {
 
 function renderBadge(type, label) {
   return `<span class="badge ${escapeHtml(type || 'pending')}">${escapeHtml(label)}</span>`;
+}
+
+function renderCrashSeverity(isFatal) {
+  if (isFatal === true) return renderBadge('fatal', 'Fatal');
+  if (isFatal === false) return renderBadge('nonfatal', 'Non-fatal');
+  return renderBadge('pending', 'Nieznane');
 }
 
 function analyticsCategory(eventName) {
@@ -2688,7 +2824,7 @@ function normalizeCrashRow(docId, data, parentData) {
     ['hardware', 'model'],
   ]) || '';
 
-  const eventCount = toNumber(pickValueFromSources(sources, [
+  const rawEventCount = pickValueFromSources(sources, [
     ['eventCount'],
     ['events'],
     ['occurrences'],
@@ -2697,9 +2833,11 @@ function normalizeCrashRow(docId, data, parentData) {
     ['event', 'count'],
     ['issueMetrics', 'events'],
     ['crashCount'],
-  ]));
+  ]);
+  const parsedEventCount = statistics.finite(rawEventCount);
+  const eventCount = parsedEventCount === null ? null : Math.max(parsedEventCount, 0);
 
-  const affectedUsers = toNumber(pickValueFromSources(sources, [
+  const rawAffectedUsers = pickValueFromSources(sources, [
     ['affectedUsers'],
     ['users'],
     ['impactedUsers'],
@@ -2707,7 +2845,9 @@ function normalizeCrashRow(docId, data, parentData) {
     ['usersAffected'],
     ['event', 'users'],
     ['issueMetrics', 'users'],
-  ]));
+  ]);
+  const parsedAffectedUsers = statistics.finite(rawAffectedUsers);
+  const affectedUsers = parsedAffectedUsers === null ? null : Math.max(parsedAffectedUsers, 0);
 
   const lastSeenRaw = pickValueFromSources(sources, [
     ['lastSeen'],
@@ -2722,7 +2862,7 @@ function normalizeCrashRow(docId, data, parentData) {
     ['event', 'time'],
   ]);
 
-  const isFatal = toBoolean(pickValueFromSources(sources, [
+  const rawFatalValue = pickValueFromSources(sources, [
     ['fatal'],
     ['isFatal'],
     ['crashFatal'],
@@ -2730,7 +2870,8 @@ function normalizeCrashRow(docId, data, parentData) {
     ['type'],
     ['eventType'],
     ['issueType'],
-  ]));
+  ]);
+  const isFatal = parseFatalFlag(rawFatalValue);
 
   const environmentLabel = [
     platform,
@@ -2887,6 +3028,17 @@ function toBoolean(value) {
   return normalized === 'fatal' || normalized === 'true' || normalized === '1';
 }
 
+function parseFatalFlag(value) {
+  if (typeof value === 'boolean') return value;
+  if (typeof value === 'number') return value === 1 ? true : value === 0 ? false : null;
+  if (value === undefined || value === null || value === '') return null;
+
+  const normalized = String(value).trim().toLowerCase().replace(/[\s_-]+/g, '');
+  if (['fatal', 'true', '1', 'crash'].includes(normalized)) return true;
+  if (['nonfatal', 'false', '0'].includes(normalized)) return false;
+  return null;
+}
+
 function getTimestampValue(value) {
   if (value && typeof value.toDate === 'function') {
     return value.toDate().getTime();
@@ -2933,28 +3085,29 @@ async function loadExecutiveSummary() {
 
   const dailyRevenue = calculateDailyRevenue(allEvents.rows);
   const totalRevenue = dailyRevenue.reduce((sum, day) => sum + day.revenue, 0);
-  const avgRevenue = dailyRevenue.length > 0 ? totalRevenue / dailyRevenue.length : 0;
+  const avgRevenue = dailyRevenue.length > 0 ? totalRevenue / dailyRevenue.length : null;
   
   const adsRevenue = calculateRevenueBySource(allEvents.rows, 'ads');
   const purchaseRevenue = calculateRevenueBySource(allEvents.rows, 'purchase');
-  const totalRevenueAll = adsRevenue + purchaseRevenue;
+  const revenueBreakdownKnown = adsRevenue !== null && purchaseRevenue !== null;
+  const totalRevenueAll = revenueBreakdownKnown ? adsRevenue + purchaseRevenue : null;
   
   const crashRate = calculateCrashRate(crashData, gameSessions.length);
   const dau = calculateUniqueUsers(gameSessions);
   const retention = calculateRetention(gameSessions, 7);
 
-  summaryDAU.textContent = String(dau);
-  summaryARPU.textContent = `$${avgRevenue.toFixed(2)}`;
-  summaryCrashRate.textContent = `${(crashRate * 100).toFixed(1)}%`;
-  summaryRetention.textContent = `${(retention * 100).toFixed(1)}%`;
+  summaryDAU.textContent = statistics.formatNumber(dau);
+  summaryARPU.textContent = statistics.formatMoney(avgRevenue);
+  summaryCrashRate.textContent = statistics.formatPercent(crashRate);
+  summaryRetention.textContent = statistics.formatPercent(retention);
   
-  const adsPercent = totalRevenueAll > 0 ? (adsRevenue / totalRevenueAll * 100) : 0;
-  const purchasePercent = totalRevenueAll > 0 ? (purchaseRevenue / totalRevenueAll * 100) : 0;
+  const adsPercent = totalRevenueAll !== null && totalRevenueAll > 0 ? adsRevenue / totalRevenueAll : null;
+  const purchasePercent = totalRevenueAll !== null && totalRevenueAll > 0 ? purchaseRevenue / totalRevenueAll : null;
   
-  summaryAdsPercent.textContent = `${adsPercent.toFixed(1)}%`;
-  summaryPurchasePercent.textContent = `${purchasePercent.toFixed(1)}%`;
-  summaryIAARevenue.textContent = `$${adsRevenue.toFixed(2)}`;
-  summaryIAPRevenue.textContent = `$${purchaseRevenue.toFixed(2)}`;
+  summaryAdsPercent.textContent = statistics.formatPercent(adsPercent);
+  summaryPurchasePercent.textContent = statistics.formatPercent(purchasePercent);
+  summaryIAARevenue.textContent = statistics.formatMoney(adsRevenue);
+  summaryIAPRevenue.textContent = statistics.formatMoney(purchaseRevenue);
 
   renderRevenueTrend(dailyRevenue);
 
@@ -2979,7 +3132,8 @@ function buildExecutiveSummaryInsights(metrics) {
   const hints = [];
   const { dau, avgRevenue, adsPercent, purchasePercent, crashRate, retention, totalRevenueAll } = metrics;
 
-  if (dau === 0 && avgRevenue === 0 && totalRevenueAll === 0) {
+  if ((dau === null || dau === 0) && (avgRevenue === null || avgRevenue === 0)
+    && (totalRevenueAll === null || totalRevenueAll === 0)) {
     hints.push({
       tone: 'info',
       title: 'Brak danych w panelu',
@@ -2988,13 +3142,13 @@ function buildExecutiveSummaryInsights(metrics) {
     return hints;
   }
 
-  if (crashRate > 0.02) {
+  if (crashRate !== null && crashRate > 0.02) {
     hints.push({
       tone: 'danger',
       title: `Crash rate ${(crashRate * 100).toFixed(2)}% przekracza próg 2%`,
       body: 'Zaplanuj hotfix dla top issue z dashboardu Crashlytics zanim CTR spadnie.',
     });
-  } else if (crashRate > 0 && crashRate < 0.01) {
+  } else if (crashRate !== null && crashRate > 0 && crashRate < 0.01) {
     hints.push({
       tone: 'success',
       title: 'Crash rate w bezpiecznej strefie (<1%)',
@@ -3002,7 +3156,7 @@ function buildExecutiveSummaryInsights(metrics) {
     });
   }
 
-  if (retention > 0 && retention < 0.20) {
+  if (retention !== null && retention > 0 && retention < 0.20) {
     hints.push({
       tone: 'warning',
       title: `D7 retencja ${(retention * 100).toFixed(0)}% — poniżej zdrowego progu`,
@@ -3010,13 +3164,13 @@ function buildExecutiveSummaryInsights(metrics) {
     });
   }
 
-  if (adsPercent > 80 && purchasePercent < 15) {
+  if (adsPercent !== null && purchasePercent !== null && adsPercent > 0.8 && purchasePercent < 0.15) {
     hints.push({
       tone: 'info',
       title: 'Monetyzacja prawie wyłącznie z reklam',
       body: 'Rozważ kampanię paywall albo nowy paczki premium — IAP daje wyższy ARPU per płacący.',
     });
-  } else if (purchasePercent > 65) {
+  } else if (purchasePercent !== null && purchasePercent > 0.65) {
     hints.push({
       tone: 'success',
       title: 'IAP-driven monetyzacja',
@@ -3024,10 +3178,10 @@ function buildExecutiveSummaryInsights(metrics) {
     });
   }
 
-  if (avgRevenue > 0 && avgRevenue < 0.05) {
+  if (avgRevenue !== null && avgRevenue > 0 && avgRevenue < 0.05) {
     hints.push({
       tone: 'warning',
-      title: `Niski ARPU ($${avgRevenue.toFixed(3)})`,
+      title: `Niski ARPU (${statistics.formatMoney(avgRevenue)})`,
       body: 'Brak płacących userów lub niska liczba impresji rewarded. Zweryfikuj eCPM dashboard Reklamy.',
     });
   }
@@ -3052,10 +3206,10 @@ async function loadAdsPerformance() {
   const placementPerf = calculatePlacementPerformance(events);
   const ecpmTrend = calculateECPMTrend(events);
 
-  adsImpressions.textContent = String(adMetrics.impressions);
-  adsClicks.textContent = String(adMetrics.clicks);
-  adsCTR.textContent = `${(adMetrics.ctr * 100).toFixed(2)}%`;
-  adsRevenue.textContent = `$${adMetrics.revenue.toFixed(2)}`;
+  adsImpressions.textContent = statistics.formatNumber(adMetrics.impressions);
+  adsClicks.textContent = statistics.formatNumber(adMetrics.clicks);
+  adsCTR.textContent = statistics.formatPercent(adMetrics.ctr, 2);
+  adsRevenue.textContent = statistics.formatMoney(adMetrics.revenue);
 
   renderPlacementPerformance(placementPerf);
   renderECPMTrend(ecpmTrend);
@@ -3075,15 +3229,15 @@ async function loadEngagementDashboard() {
   const retentionCurve = calculateRetentionCurve(gameSessions);
   const dauTrend = calculateDAUTrend(gameSessions);
 
-  engDAU.textContent = String(dau);
-  engMAU.textContent = String(mau);
-  engAvgSession.textContent = avgSessionLength.toFixed(1);
-  engSessionsPerUser.textContent = sessionsPerUser.toFixed(1);
+  engDAU.textContent = statistics.formatNumber(dau);
+  engMAU.textContent = statistics.formatNumber(mau);
+  engAvgSession.textContent = statistics.formatNumber(avgSessionLength, 1);
+  engSessionsPerUser.textContent = statistics.formatNumber(sessionsPerUser, 1);
   
-  retentionD1.textContent = `${(retentionCurve.d1 * 100).toFixed(1)}%`;
-  retentionD3.textContent = `${(retentionCurve.d3 * 100).toFixed(1)}%`;
-  retentionD7.textContent = `${(retentionCurve.d7 * 100).toFixed(1)}%`;
-  retentionD30.textContent = `${(retentionCurve.d30 * 100).toFixed(1)}%`;
+  retentionD1.textContent = statistics.formatPercent(retentionCurve.d1);
+  retentionD3.textContent = statistics.formatPercent(retentionCurve.d3);
+  retentionD7.textContent = statistics.formatPercent(retentionCurve.d7);
+  retentionD30.textContent = statistics.formatPercent(retentionCurve.d30);
   
   renderDAUTrendChart(dauTrend);
   renderEngagementMetricsTable(gameSessions);
@@ -3091,7 +3245,8 @@ async function loadEngagementDashboard() {
 
 // Quality Dashboard
 async function loadQualityDashboard() {
-  const crashData = await loadCollectionRows(dashboardCollections.crashlytics);
+  const crashRaw = await loadCollectionRows(dashboardCollections.crashlytics);
+  const crashData = crashRaw.flatMap((row) => normalizeCrashRows(row.id, row));
   const gameSessions = await loadCollectionRows(dashboardCollections.sessions);
   const allEvents = await loadFirstAvailableCollectionRows(getAnalyticsCollectionCandidates());
 
@@ -3103,10 +3258,10 @@ async function loadQualityDashboard() {
   const crashTrend = calculateCrashTrend(crashData);
   const topIssues = extractTopIssues(crashData, 5);
 
-  qualityCrashRate.textContent = `${(crashRate * 100).toFixed(1)}%`;
+  qualityCrashRate.textContent = statistics.formatPercent(crashRate);
   qualityFatalCount.textContent = String(fatalCount);
-  qualityLatency.textContent = String(avgLatency.toFixed(0));
-  qualityUsersAffected.textContent = String(usersAffected);
+  qualityLatency.textContent = statistics.formatNumber(avgLatency);
+  qualityUsersAffected.textContent = statistics.formatNumber(usersAffected);
   
   renderCrashTrendQuality(crashTrend);
   renderTopIssuesQuality(topIssues);
@@ -3115,270 +3270,90 @@ async function loadQualityDashboard() {
 
 // Helper calculation functions
 function calculateDailyRevenue(events, days = 7) {
-  const daily = {};
-  for (const event of events) {
-    const date = new Date(event.eventTimestamp || event.createdAtIso || Date.now())
-      .toISOString()
-      .split('T')[0];
-    if (!daily[date]) daily[date] = 0;
-    if (event.revenue) daily[date] += event.revenue;
-  }
-  return Object.entries(daily)
-    .slice(-days)
-    .map(([date, revenue]) => ({ date, revenue }));
+  return statistics.dailyRevenue(events, days);
 }
 
 function calculateRevenueBySource(events, source) {
-  let total = 0;
-  for (const event of events) {
-    if (source === 'ads' && event.eventName?.includes('rewarded')) {
-      total += event.revenue || 0;
-    }
-    if (source === 'purchase' && event.eventName?.includes('purchase')) {
-      total += event.revenue || 0;
-    }
-  }
-  return total;
+  return statistics.revenueBySource(events, source);
 }
 
 function calculateCrashRate(crashes, sessionCount) {
-  if (sessionCount === 0) return 0;
-  const crashCount = crashes.filter(c => c.isFatal).length;
-  return Math.min(crashCount / sessionCount, 1);
+  return statistics.crashRate(crashes, sessionCount);
 }
 
 function calculateUniqueUsers(sessions) {
-  const users = new Set();
-  for (const session of sessions) {
-    if (session.playerId || session.userId) {
-      users.add(session.playerId || session.userId);
-    }
-  }
-  return users.size;
+  return statistics.uniqueUsers(sessions, 1);
 }
 
 function calculateUniqueUsersMonthly(sessions) {
-  const thirtyDaysAgo = new Date();
-  thirtyDaysAgo.setDate(thirtyDaysAgo.getDate() - 30);
-  const users = new Set();
-  for (const session of sessions) {
-    const sessionDate = new Date(session.createdAtIso);
-    if (sessionDate >= thirtyDaysAgo && (session.playerId || session.userId)) {
-      users.add(session.playerId || session.userId);
-    }
-  }
-  return users.size;
+  return statistics.uniqueUsers(sessions, 30);
 }
 
 function calculateAvgSessionLength(sessions) {
-  if (sessions.length === 0) return 0;
-  const totalLength = sessions.reduce((sum, s) => sum + (s.durationSeconds || 0), 0);
-  return totalLength / sessions.length / 60; // in minutes
+  return statistics.averageDuration(sessions);
 }
 
 function calculateSessionsPerUser(sessions) {
-  const userSessions = {};
-  for (const session of sessions) {
-    const userId = session.playerId || session.userId;
-    if (userId) {
-      userSessions[userId] = (userSessions[userId] || 0) + 1;
-    }
-  }
-  const users = Object.keys(userSessions);
-  if (users.length === 0) return 0;
-  const totalSessions = users.reduce((sum, u) => sum + userSessions[u], 0);
-  return totalSessions / users.length;
+  return statistics.sessionsPerUser(sessions);
 }
 
 function calculateRetention(sessions, days) {
-  const users = new Set();
-  const returningUsers = new Set();
-  const cutoffDate = new Date();
-  cutoffDate.setDate(cutoffDate.getDate() - days);
-
-  const sessionsByUser = {};
-  for (const session of sessions) {
-    const userId = session.playerId || session.userId;
-    const sessionDate = new Date(session.createdAtIso);
-    if (userId) {
-      if (!sessionsByUser[userId]) sessionsByUser[userId] = [];
-      sessionsByUser[userId].push(sessionDate);
-    }
-  }
-
-  for (const [userId, dates] of Object.entries(sessionsByUser)) {
-    const sortedDates = dates.sort((a, b) => a - b);
-    if (sortedDates[0] <= cutoffDate) {
-      users.add(userId);
-      if (sortedDates.some(d => d > cutoffDate)) {
-        returningUsers.add(userId);
-      }
-    }
-  }
-
-  return users.size > 0 ? returningUsers.size / users.size : 0;
+  return statistics.retention(sessions, days);
 }
 
 function calculateRetentionCurve(sessions) {
-  const today = new Date();
-  today.setHours(0, 0, 0, 0);
-  
-  const sessionsByUser = {};
-  for (const session of sessions) {
-    const userId = session.playerId || session.userId;
-    if (userId) {
-      if (!sessionsByUser[userId]) sessionsByUser[userId] = [];
-      sessionsByUser[userId].push(new Date(session.createdAtIso));
-    }
-  }
-
-  let d1 = 0, d3 = 0, d7 = 0, d30 = 0;
-  let initialUsers = 0;
-
-  for (const [userId, dates] of Object.entries(sessionsByUser)) {
-    const sortedDates = dates.sort((a, b) => a - b);
-    const firstSession = new Date(sortedDates[0]);
-    firstSession.setHours(0, 0, 0, 0);
-    
-    if (firstSession < today) {
-      initialUsers++;
-      const daysSinceFirst = Math.floor((today - firstSession) / (1000 * 60 * 60 * 24));
-      const hasSessionOn = (dayOffset) => {
-        const targetDate = new Date(firstSession);
-        targetDate.setDate(targetDate.getDate() + dayOffset);
-        return sortedDates.some(d => {
-          const dCopy = new Date(d);
-          dCopy.setHours(0, 0, 0, 0);
-          return dCopy.getTime() === targetDate.getTime();
-        });
-      };
-
-      if (hasSessionOn(1)) d1++;
-      if (hasSessionOn(3)) d3++;
-      if (hasSessionOn(7)) d7++;
-      if (hasSessionOn(30)) d30++;
-    }
-  }
-
   return {
-    d1: initialUsers > 0 ? d1 / initialUsers : 0,
-    d3: initialUsers > 0 ? d3 / initialUsers : 0,
-    d7: initialUsers > 0 ? d7 / initialUsers : 0,
-    d30: initialUsers > 0 ? d30 / initialUsers : 0,
+    d1: statistics.retention(sessions, 1),
+    d3: statistics.retention(sessions, 3),
+    d7: statistics.retention(sessions, 7),
+    d30: statistics.retention(sessions, 30),
   };
 }
 
 function calculateDAUTrend(sessions, days = 7) {
-  const daily = {};
-  const sevenDaysAgo = new Date();
-  sevenDaysAgo.setDate(sevenDaysAgo.getDate() - days);
-
-  for (const session of sessions) {
-    const sessionDate = new Date(session.createdAtIso);
-    if (sessionDate >= sevenDaysAgo) {
-      const dateStr = sessionDate.toISOString().split('T')[0];
-      if (!daily[dateStr]) daily[dateStr] = new Set();
-      if (session.playerId || session.userId) {
-        daily[dateStr].add(session.playerId || session.userId);
-      }
-    }
-  }
-
-  return Object.entries(daily)
-    .sort(([d1], [d2]) => d1.localeCompare(d2))
-    .map(([date, users]) => ({ date, count: users.size }));
+  return statistics.dauTrend(sessions, days);
 }
 
 function calculateAdMetrics(events) {
-  let impressions = 0, clicks = 0, revenue = 0;
-  for (const event of events) {
-    if (event.eventName?.includes('interstitial') || event.eventName?.includes('rewarded')) {
-      impressions += event.eventCount || 1;
-      if (event.eventName?.includes('click')) clicks += event.eventCount || 1;
-      revenue += event.revenue || 0;
-    }
-  }
-  return {
-    impressions,
-    clicks,
-    ctr: impressions > 0 ? clicks / impressions : 0,
-    revenue,
-  };
+  return statistics.adMetrics(events);
 }
 
 function calculatePlacementPerformance(events) {
-  const placements = {};
-  for (const event of events) {
-    const placement = event.placementName || 'unknown';
-    if (!placements[placement]) {
-      placements[placement] = { impressions: 0, clicks: 0, revenue: 0 };
-    }
-    placements[placement].impressions += event.eventCount || 1;
-    if (event.eventName?.includes('click')) placements[placement].clicks += event.eventCount || 1;
-    placements[placement].revenue += event.revenue || 0;
-  }
-  return Object.entries(placements)
-    .map(([placement, metrics]) => ({
-      placement,
-      ...metrics,
-      ctr: metrics.impressions > 0 ? metrics.clicks / metrics.impressions : 0,
-      ecpm: metrics.impressions > 0 ? (metrics.revenue / metrics.impressions) * 1000 : 0,
-    }))
-    .sort((a, b) => b.revenue - a.revenue);
+  return statistics.placements(events);
 }
 
 function calculateECPMTrend(events, days = 7) {
-  const daily = {};
-  for (const event of events) {
-    const date = new Date(event.eventTimestamp || event.createdAtIso || Date.now())
-      .toISOString()
-      .split('T')[0];
-    if (!daily[date]) daily[date] = { impressions: 0, revenue: 0 };
-    daily[date].impressions += event.eventCount || 1;
-    daily[date].revenue += event.revenue || 0;
-  }
-  return Object.entries(daily)
-    .slice(-days)
-    .map(([date, { impressions, revenue }]) => ({
-      date,
-      ecpm: impressions > 0 ? (revenue / impressions) * 1000 : 0,
-    }));
+  return statistics.ecpmTrend(events, days);
 }
 
 function calculateFatalCount(crashes) {
-  return crashes.filter(c => c.isFatal).length;
+  if (crashes.some((crash) => crash.isFatal === null || crash.isFatal === undefined)) return null;
+  return crashes.filter((crash) => crash.isFatal === true).length;
 }
 
 function calculateAvgLatency(events) {
   const latencies = events
-    .map(e => e.latency || e.responseTime || 0)
-    .filter(l => l > 0);
-  if (latencies.length === 0) return 0;
+    .map((event) => statistics.finite(event.latency ?? event.responseTime))
+    .filter((latency) => latency !== null && latency > 0);
+  if (latencies.length === 0) return null;
   return latencies.reduce((sum, l) => sum + l, 0) / latencies.length;
 }
 
 function calculateAffectedUsers(crashes) {
-  const users = new Set();
-  for (const crash of crashes) {
-    if (crash.affectedUsers) {
-      users.add(crash.affectedUsers);
-    }
-  }
-  return users.size;
+  if (!crashes.length || crashes.some((crash) => crash.affectedUsers === null)) return null;
+  return crashes.reduce((sum, crash) => sum + Math.max(toNumber(crash.affectedUsers), 0), 0);
 }
 
 function calculateCrashTrend(crashes, days = 7) {
   const daily = {};
-  const sevenDaysAgo = new Date();
-  sevenDaysAgo.setDate(sevenDaysAgo.getDate() - days);
+  const now = Date.now();
+  const cutoff = now - days * 24 * 60 * 60 * 1000;
 
   for (const crash of crashes) {
-    const crashDate = new Date(crash.lastSeenRaw || Date.now());
-    if (crashDate >= sevenDaysAgo) {
-      const dateStr = crashDate.toISOString().split('T')[0];
-      if (!daily[dateStr]) daily[dateStr] = 0;
-      daily[dateStr]++;
-    }
+    const timestamp = statistics.timestamp(crash.lastSeenRaw);
+    if (timestamp === null || timestamp < cutoff || timestamp > now) continue;
+    const date = statistics.day(timestamp);
+    if (date) daily[date] = (daily[date] || 0) + 1;
   }
 
   return Object.entries(daily)
@@ -3423,7 +3398,7 @@ function renderPlacementPerformance(placements) {
           <strong>${escapeHtml(p.placement)}</strong>
           <span class="badge">${p.ctr > 0.05 ? '⭐' : ''}</span>
         </div>
-        <p class="crash-item-meta">eCPM: $${p.ecpm.toFixed(2)} • CTR: ${(p.ctr * 100).toFixed(1)}%</p>
+        <p class="crash-item-meta">eCPM: ${statistics.formatMoney(p.ecpm)} • CTR: ${statistics.formatPercent(p.ctr)}</p>
       </article>
     `)
     .join('');
@@ -3450,11 +3425,11 @@ function renderAdsPerformanceTable(placements) {
     .map(p => `
       <tr>
         <td><strong>${escapeHtml(p.placement)}</strong></td>
-        <td>${p.impressions}</td>
-        <td>${p.clicks}</td>
-        <td>${(p.ctr * 100).toFixed(2)}%</td>
-        <td>$${p.ecpm.toFixed(2)}</td>
-        <td>$${p.revenue.toFixed(2)}</td>
+        <td>${statistics.formatNumber(p.impressions)}</td>
+        <td>${statistics.formatNumber(p.clicks)}</td>
+        <td>${statistics.formatPercent(p.ctr, 2)}</td>
+        <td>${statistics.formatMoney(p.ecpm)}</td>
+        <td>${statistics.formatMoney(p.revenue)}</td>
       </tr>
     `)
     .join('');
@@ -3473,20 +3448,85 @@ function renderDAUTrendChart(data) {
 }
 
 function renderEngagementMetricsTable(sessions) {
+  const todayKey = statistics.day(Date.now());
+  const todayUtc = Date.parse(todayKey + 'T00:00:00Z');
+  const dayKeys = Array.from({ length: 8 }, (_, offset) =>
+    new Date(todayUtc - offset * 86400000).toISOString().slice(0, 10),
+  );
+  const byDay = new Map(dayKeys.map((key) => [key, {
+    sessions: [],
+    users: new Set(),
+    hasIdentity: false,
+    durations: [],
+  }]));
+
+  for (const session of sessions) {
+    const timestamp = statistics.rowTime(session);
+    if (timestamp === null) continue;
+    const day = statistics.day(timestamp);
+    const bucket = byDay.get(day);
+    if (!bucket) continue;
+    bucket.sessions.push(session);
+
+    const userId = statistics.identity(session);
+    if (userId) {
+      bucket.hasIdentity = true;
+      bucket.users.add(userId);
+    }
+
+    const duration = statistics.finite(session.durationSeconds ?? session.duration_seconds);
+    if (duration !== null && duration >= 0) bucket.durations.push(duration / 60);
+  }
+
+  const average = (values) => {
+    const measured = values.filter((value) => value !== null);
+    return measured.length
+      ? measured.reduce((sum, value) => sum + value, 0) / measured.length
+      : null;
+  };
+  const dailySessions = (key) => byDay.get(key).sessions.length;
+  const dailyUsers = (key) => {
+    const bucket = byDay.get(key);
+    return bucket.hasIdentity ? bucket.users.size : null;
+  };
+  const dailyDuration = (key) => average(byDay.get(key).durations);
+  const previousDays = dayKeys.slice(1);
+
   const metrics = [
-    { name: 'Total Sessions', value: sessions.length },
-    { name: 'Avg Session Length', value: calculateAvgSessionLength(sessions).toFixed(1) + ' min' },
-    { name: 'Sessions per User', value: calculateSessionsPerUser(sessions).toFixed(1) },
+    {
+      name: 'Zapisane sesje gry',
+      digits: 0,
+      today: dailySessions(dayKeys[0]),
+      average: average(previousDays.map(dailySessions)),
+    },
+    {
+      name: 'Unikalni gracze w zapisanych sesjach',
+      digits: 0,
+      today: dailyUsers(dayKeys[0]),
+      average: average(previousDays.map(dailyUsers)),
+    },
+    {
+      name: 'Srednia dlugosc sesji (min)',
+      digits: 1,
+      today: dailyDuration(dayKeys[0]),
+      average: average(previousDays.map(dailyDuration)),
+    },
   ];
+
   engagementMetricsTableBody.innerHTML = metrics
-    .map(m => `
-      <tr>
-        <td><strong>${escapeHtml(m.name)}</strong></td>
-        <td>${new Date().toLocaleDateString('pl-PL')}</td>
-        <td>${(Math.random() * 0.95 + 0.9).toFixed(2)}</td>
-        <td><span class="trend-up">↑ 5.2%</span></td>
-      </tr>
-    `)
+    .map((metric) => {
+      const change = metric.today === null || metric.average === null || metric.average === 0
+        ? 'brak'
+        : (metric.today >= metric.average ? '+' : '-')
+          + Math.abs((metric.today - metric.average) / metric.average * 100).toFixed(1) + '%';
+      const trendClass = change === 'brak' ? 'table-note' : metric.today >= metric.average ? 'trend-up' : 'trend-down';
+      return '<tr>'
+        + '<td><strong>' + escapeHtml(metric.name) + '</strong></td>'
+        + '<td>' + statistics.formatNumber(metric.today, metric.digits) + '</td>'
+        + '<td>' + statistics.formatNumber(metric.average, metric.digits) + '</td>'
+        + '<td><span class="' + trendClass + '">' + change + '</span></td>'
+        + '</tr>';
+    })
     .join('');
 }
 
@@ -3512,9 +3552,9 @@ function renderTopIssuesQuality(issues) {
       <article class="crash-item">
         <div class="crash-item-header">
           <strong>${escapeHtml(i.title)}</strong>
-          <span class="badge fatal">Fatal: ${i.isFatal ? 'Yes' : 'No'}</span>
+          ${renderCrashSeverity(i.isFatal)}
         </div>
-        <p class="crash-item-meta">${i.count} zdarzenia • ${i.affectedUsers || 0} użytkowników</p>
+        <p class="crash-item-meta">${i.count} zdarzenia • ${statistics.formatNumber(i.affectedUsers)} użytkowników</p>
       </article>
     `)
     .join('');
@@ -3530,20 +3570,24 @@ function renderQualityIssuesTable(crashes) {
     .map(c => `
       <tr>
         <td><strong>${escapeHtml(c.title)}</strong></td>
-        <td>${c.isFatal ? 'Fatal' : 'Non-fatal'}</td>
-        <td>${c.eventCount || 0}</td>
-        <td>${c.affectedUsers || 0}</td>
-        <td>${c.isFatal ? 'Critical' : 'Medium'}</td>
+        <td>${c.isFatal === null ? 'Nieznane' : c.isFatal ? 'Fatal' : 'Non-fatal'}</td>
+        <td>${statistics.formatNumber(c.eventCount)}</td>
+        <td>${statistics.formatNumber(c.affectedUsers)}</td>
+        <td>${c.isFatal === null ? 'Nieznany' : c.isFatal ? 'Critical' : 'Medium'}</td>
       </tr>
     `)
     .join('');
 }
 
 function renderExecutiveSummaryEmpty() {
-  summaryDAU.textContent = '0';
-  summaryARPU.textContent = '$0.00';
-  summaryCrashRate.textContent = '0%';
-  summaryRetention.textContent = '0%';
+  summaryDAU.textContent = '—';
+  summaryARPU.textContent = '—';
+  summaryCrashRate.textContent = '—';
+  summaryRetention.textContent = '—';
+  summaryAdsPercent.textContent = '—';
+  summaryPurchasePercent.textContent = '—';
+  summaryIAARevenue.textContent = '—';
+  summaryIAPRevenue.textContent = '—';
   revenueTrendChart.innerHTML = '<p class="empty-row">Brak danych</p>';
 }
 
@@ -3978,14 +4022,14 @@ async function handleDeleteSelectedRoomCategories({ forceClientSide = false } = 
 }
 
 // ── Karty Wariata Health dashboard ──────────────────────────────────────────
-// Reads from analytics_events (canonical source of kw_* events) + crashlytics
+// Reads from analytics_sessions (the BigQuery activity export) + crashlytics
 // reports + game_history (fallback). Tile copy framed as "Karty Wariata" so
 // the panel produces signal even when sessions don't carry a multi-phone tag.
 async function loadMultiphoneDashboard() {
   mpRoomStatsCache = null;
   const [analyticsRaw, crashesRaw, sessions] = await Promise.all([
-    loadFirstAvailableCollectionRows(getAnalyticsCollectionCandidates())
-      .then((r) => r.rows)
+    loadSessionEventSnapshot()
+      .then((snapshot) => snapshot.rows)
       .catch(() => []),
     loadCollectionRows(dashboardCollections.crashlytics).catch(() => []),
     loadCollectionRows(dashboardCollections.sessions).catch(() => []),
@@ -4004,21 +4048,17 @@ async function loadMultiphoneDashboard() {
   const sessionAbandoned = kwEvents.filter((e) => eventNameOf(e).startsWith('kw_session_abandoned'));
   const roundStarted = kwEvents.filter((e) => eventNameOf(e).startsWith('kw_round_started'));
 
-  const totalSessionStarts =
-    sumEventCounts(sessionStarted) || sessionStarted.length;
-  const totalSessionCompletes =
-    sumEventCounts(sessionCompleted) || sessionCompleted.length;
-  const totalSessionAbandons =
-    sumEventCounts(sessionAbandoned) || sessionAbandoned.length;
-  const totalRoundStarts =
-    sumEventCounts(roundStarted) || roundStarted.length;
+  const totalSessionStarts = sumEventCounts(sessionStarted) ?? 0;
+  const totalSessionCompletes = sumEventCounts(sessionCompleted) ?? 0;
+  const totalSessionAbandons = sumEventCounts(sessionAbandoned) ?? 0;
+  const totalRoundStarts = sumEventCounts(roundStarted) ?? 0;
 
   // ── Source 2: game_history rows (best-effort signal) ────────────────────
   const recentSessions = filterByDays(sessions, 30, (s) => s.createdAtIso);
   const mpLikeSessions = recentSessions.filter(isMultiplayerLike);
 
   // ── Tile 1: sesje (events + sessions union, prefer events when present)
-  const sessionsTotal = totalSessionStarts || recentSessions.length;
+  const sessionsTotal = totalSessionStarts || mpLikeSessions.length;
   mpSessions7d.textContent = String(sessionsTotal);
 
   // ── Tile 2: średnia liczba graczy — bias to events, fallback to rows
@@ -4052,7 +4092,7 @@ async function loadMultiphoneDashboard() {
   );
   const kwCrashes = recentCrashes.filter((c) => isKwCrash(c));
   const kwCrashEvents = kwCrashes.reduce(
-    (sum, c) => sum + (toNumber(c.eventCount) || 1),
+    (sum, c) => sum + Math.max(toNumber(c.eventCount), 0),
     0,
   );
   mpCrashCount.textContent = String(kwCrashEvents);
@@ -4156,19 +4196,13 @@ function isKwCrash(crash) {
 }
 
 function sumEventCounts(rows) {
-  return rows.reduce((sum, row) => {
-    const sources = [row, row?.parameters, row?.params, row?.metadata].filter(Boolean);
-    const n = toNumber(
-      pickValueFromSources(sources, [
-        ['eventCount'],
-        ['event_count'],
-        ['count'],
-        ['events'],
-        ['total'],
-      ]),
-    );
-    return sum + (n > 0 ? n : 1);
-  }, 0);
+  let total = 0;
+  for (const row of rows) {
+    const count = resolveAnalyticsEventCount(row);
+    if (count === null) return null;
+    total += count;
+  }
+  return total;
 }
 
 function avgPlayersFromKwEvents(events) {
@@ -4290,7 +4324,7 @@ function renderMultiphoneTopCrashes(crashes) {
   for (const c of crashes) {
     const key = String(c.issueTitle || c.summary || c.message || c.issueId || 'Unknown');
     const existing = groups.get(key) || { key, count: 0, latest: '' };
-    existing.count += toNumber(c.eventCount) || 1;
+    existing.count += Math.max(toNumber(c.eventCount), 0);
     const ts = c.createdAtIso || c.timestamp || '';
     if (ts > existing.latest) existing.latest = ts;
     groups.set(key, existing);
@@ -4406,14 +4440,16 @@ function buildMultiphoneInsights({ sessions, crashCount, completedShare, avgPlay
 // 30-day window, robust appVersion extraction (analytics events nest the
 // field under `parameters.app_version` / `appInfo.appVersion` etc.).
 async function loadReleasesDashboard() {
-  const [crashesRaw, analyticsEvents, sessions] = await Promise.all([
+  const [crashesRaw, sessionSnapshotResult, sessions] = await Promise.all([
     loadCollectionRows(dashboardCollections.crashlytics).catch(() => []),
-    loadFirstAvailableCollectionRows(getAnalyticsCollectionCandidates())
-      .then((r) => r.rows)
-      .catch(() => []),
+    loadSessionEventSnapshot()
+      .then((snapshot) => ({ snapshot, error: null }))
+      .catch((error) => ({ snapshot: null, error })),
     loadCollectionRows(dashboardCollections.sessions).catch(() => []),
   ]);
 
+  const sessionSnapshot = sessionSnapshotResult.snapshot;
+  const analyticsEvents = sessionSnapshot?.rows || [];
   const crashes = crashesRaw.flatMap((row) => normalizeCrashRows(row.id, row));
   const recentCrashes = filterByDays(
     crashes,
@@ -4426,40 +4462,7 @@ async function loadReleasesDashboard() {
     (e) => extractTimestamp(e),
   );
   const recentSessions = filterByDays(sessions, 30, (s) => s.createdAtIso);
-
-  const versions = new Map();
-
-  const bumpVersion = (rawVersion, key, lastSeen, increment) => {
-    if (!rawVersion) return;
-    const v = String(rawVersion).trim();
-    if (!v || v === 'undefined' || v === 'null') return;
-    const entry = versions.get(v) || {
-      version: v,
-      sessions: 0,
-      crashes: 0,
-      lastSeen: '',
-    };
-    entry[key] = (entry[key] || 0) + (increment || 1);
-    if (lastSeen && lastSeen > entry.lastSeen) entry.lastSeen = lastSeen;
-    versions.set(v, entry);
-  };
-
-  for (const e of recentEvents) {
-    const version = extractAppVersion(e);
-    const ts = extractTimestamp(e);
-    bumpVersion(version, 'sessions', ts, 1);
-  }
-  for (const s of recentSessions) {
-    const version = extractAppVersion(s);
-    bumpVersion(version, 'sessions', s.createdAtIso || '', 1);
-  }
-  for (const c of recentCrashes) {
-    const ts = c.createdAtIso || c.timestamp || c.lastSeenRaw || '';
-    const eventCount = toNumber(c.eventCount) || 1;
-    bumpVersion(c.appVersion, 'crashes', ts, eventCount);
-  }
-
-  const versionList = [...versions.values()].sort((a, b) => b.sessions - a.sessions);
+  const versionList = statistics.releaseSummary(recentSessions, recentEvents, recentCrashes);
   const totalSessions = versionList.reduce((acc, v) => acc + v.sessions, 0);
 
   relActiveVersions.textContent = String(versionList.length);
@@ -4489,6 +4492,17 @@ async function loadReleasesDashboard() {
   renderReleasesAdoptionList(versionList, totalSessions);
   renderReleasesQualityChart(versionList);
   renderReleasesVersionsTable(versionList, totalSessions);
+  const campaignEvents = recentEvents.filter((row) =>
+    ['first_open', 'session_start'].includes(statistics.eventName(row)),
+  );
+  renderCampaignSummary(
+    {
+      rows: statistics.campaignSummary(recentEvents),
+      missingCounts: campaignEvents.filter((row) => statistics.eventCount(row) === null).length,
+    },
+    sessionSnapshotResult.error,
+    sessionSnapshot,
+  );
 
   renderInsights(relInsights, buildReleasesInsights({
     versionList,
@@ -4496,6 +4510,58 @@ async function loadReleasesDashboard() {
     topVersion,
     regressionVersion: candidates[0],
   }));
+}
+
+async function loadSessionEventSnapshot() {
+  const collectionName = dashboardCollections.sessionEvents || 'analytics_sessions';
+  const rawRows = await loadCollectionRows(collectionName);
+  const metadata = rawRows.find((row) => row.kind === 'sync-metadata' || row.id === '__analytics_sync__') || null;
+  return {
+    rows: activeAnalyticsSnapshot(rawRows),
+    metadata,
+    rawCount: rawRows.length,
+    collectionName,
+  };
+}
+
+function renderCampaignSummary(summary, error, snapshot) {
+  if (!relCampaignTableBody) return;
+  if (relCampaignStatus) {
+    if (error) {
+      const code = String(error.code || '').replace('firestore/', '') || 'odczyt nieudany';
+      relCampaignStatus.textContent = `Nie odczytano analytics_sessions (${code}). Sprawdź odczyt w Firestore oraz synchronizację BigQuery.`;
+    } else {
+      const syncedAt = snapshot?.metadata?.completedAt
+        ? formatDate(snapshot.metadata.completedAt)
+        : 'brak metadanych synchronizacji';
+      const partial = snapshot?.metadata?.isPartial ? ' • eksport częściowy' : '';
+      const skipped = summary.missingCounts > 0
+        ? ` • pominięto ${summary.missingCounts} rekordów bez licznika`
+        : '';
+      relCampaignStatus.textContent = `Źródło: ${snapshot?.collectionName || 'analytics_sessions'} • 30 dni • synchronizacja: ${syncedAt}${partial}${skipped}`;
+    }
+  }
+
+  if (error) {
+    relCampaignTableBody.innerHTML = '<tr><td colspan="4" class="empty-row">Raport kampanii jest niedostępny. Sprawdź dostęp do analytics_sessions.</td></tr>';
+    return;
+  }
+  if (!summary.rows.length) {
+    const message = summary.missingCounts > 0
+      ? 'Brak wiarygodnych liczników first_open / session_start; rekordy pominięto.'
+      : 'Brak zdarzeń first_open / session_start w ostatnich 30 dniach.';
+    relCampaignTableBody.innerHTML = `<tr><td colspan="4" class="empty-row">${escapeHtml(message)}</td></tr>`;
+    return;
+  }
+
+  relCampaignTableBody.innerHTML = summary.rows.map((row) => `
+    <tr>
+      <td><strong>${escapeHtml(row.campaign)}</strong></td>
+      <td>${escapeHtml([row.source, row.medium].filter(Boolean).join(' / ') || '(brak danych)')}</td>
+      <td>${row.firstOpens}</td>
+      <td>${row.sessions}</td>
+    </tr>
+  `).join('');
 }
 
 function renderReleasesAdoptionList(list, total) {
@@ -4617,13 +4683,7 @@ function buildReleasesInsights({ versionList, totalSessions, topVersion, regress
 
 // ── Generic helpers shared by Multiphone + Releases ──────────────────────────
 function filterByDays(rows, days, getDate) {
-  if (!Array.isArray(rows)) return [];
-  const cutoff = Date.now() - days * 24 * 60 * 60 * 1000;
-  return rows.filter((row) => {
-    const raw = getDate(row);
-    const t = getTimestampValue(raw);
-    return t >= cutoff;
-  });
+  return statistics.filterByDays(rows, days, getDate);
 }
 
 function renderInsights(target, hints) {

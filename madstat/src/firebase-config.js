@@ -9,6 +9,7 @@ export const dashboardCollections = {
   analyticsLegacy: 'monetization_events',
   crashlytics: 'crashlytics_reports',
   kwIndividualAnswers: 'kw_individual_answers',
+  sessionEvents: 'analytics_sessions',
 };
 
 export const firebaseConfig = {
