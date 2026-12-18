@@ -1028,7 +1028,7 @@ async function loadFirstAvailableCollectionRows(collectionNames) {
     // An empty, published BigQuery snapshot is authoritative too. Do not fall
     // through to stale legacy documents when the current snapshot has no rows.
     if (rawRows.some((row) =>
-      (row.kind === 'sync-metadata' || row.id === '__analytics_sync__')
+      isAnalyticsSyncMetadata(row)
       && row.latestBatchId,
     )) {
       return { collectionName, rows, rawRows };
@@ -1075,6 +1075,12 @@ async function loadCollectionRows(collectionName) {
 
 function activeAnalyticsSnapshot(rows) {
   return statistics.activeSnapshot(Array.isArray(rows) ? rows : []);
+}
+
+function isAnalyticsSyncMetadata(row) {
+  return row?.kind === 'sync-metadata'
+    || row?.id === 'analytics_sync_metadata'
+    || row?.id === '__analytics_sync__';
 }
 
 function renderStats(rows) {
@@ -4567,7 +4573,7 @@ async function loadReleasesDashboard() {
 async function loadSessionEventSnapshot() {
   const collectionName = dashboardCollections.sessionEvents || 'analytics_sessions';
   const rawRows = await loadCollectionRows(collectionName);
-  const metadata = rawRows.find((row) => row.kind === 'sync-metadata' || row.id === '__analytics_sync__') || null;
+  const metadata = rawRows.find(isAnalyticsSyncMetadata) || null;
   return {
     rows: activeAnalyticsSnapshot(rawRows),
     metadata,

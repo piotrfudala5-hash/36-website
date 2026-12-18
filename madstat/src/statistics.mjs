@@ -209,9 +209,11 @@ export const formatPercent=(value,digits=1)=>finite(value)===null?'—':`${(Numb
 export const formatMoney=value=>finite(value)===null?'—':`$${Number(value).toFixed(2)}`;
 
 export function activeSnapshot(rows) {
-  const metadata=rows.find(row=>row.kind==='sync-metadata' || row.id==='__analytics_sync__');
-  const direct=rows.filter(row=>row.kind!=='sync-metadata' && row.id!=='__analytics_sync__' && row.syncSource!=='bigquery-analytics-sync');
-  if (!metadata?.latestBatchId) return rows.filter(row=>row.kind!=='sync-metadata' && row.id!=='__analytics_sync__' && !row.syncBatchId);
+  const isMetadata=row=>row.kind==='sync-metadata' || row.id==='analytics_sync_metadata' || row.id==='__analytics_sync__';
+  const metadata=rows.find(isMetadata);
+  const dataRows=rows.filter(row=>!isMetadata(row));
+  const direct=dataRows.filter(row=>row.syncSource!=='bigquery-analytics-sync');
+  if (!metadata?.latestBatchId) return dataRows.filter(row=>!row.syncBatchId);
   return [...direct,...rows.filter(row=>row.syncSource==='bigquery-analytics-sync' && row.syncBatchId===metadata.latestBatchId && row.kind!=='sync-metadata')];
 }
 export function versionOf(row) {
