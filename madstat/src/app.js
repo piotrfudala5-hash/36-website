@@ -127,6 +127,9 @@ const relInsights = document.getElementById('relInsights');
 const adminEmailValue = document.getElementById('adminEmailValue');
 const lastRefreshValue = document.getElementById('lastRefreshValue');
 const docsCountValue = document.getElementById('docsCountValue');
+const gameFirstOpenCount = document.getElementById('gameFirstOpenCount');
+const gameAppSessionCount = document.getElementById('gameAppSessionCount');
+const gameAppActivityStatus = document.getElementById('gameAppActivityStatus');
 const modesAdminEmailValue = document.getElementById('modesAdminEmailValue');
 const modesLastRefreshValue = document.getElementById('modesLastRefreshValue');
 const modesDocsCountValue = document.getElementById('modesDocsCountValue');
@@ -753,11 +756,60 @@ function normalizeDashboardError(error) {
 }
 
 async function loadGamesDashboard() {
-  const rows = await loadCollectionRows(dashboardCollections.sessions);
+  const [rows] = await Promise.all([
+    loadCollectionRows(dashboardCollections.sessions),
+    loadAppActivityOverview(),
+  ]);
   rows.sort((left, right) => getTimestampValue(right.createdAtIso) - getTimestampValue(left.createdAtIso));
   renderStats(rows);
   renderTable(rows);
   docsCountValue.textContent = String(rows.length);
+}
+
+async function loadAppActivityOverview() {
+  if (!gameFirstOpenCount || !gameAppSessionCount || !gameAppActivityStatus) return;
+
+  gameFirstOpenCount.textContent = '—';
+  gameAppSessionCount.textContent = '—';
+
+  let snapshot;
+  try {
+    snapshot = await loadSessionEventSnapshot();
+  } catch (error) {
+    const code = String(error?.code || '').replace('firestore/', '') || 'odczyt nieudany';
+    gameAppActivityStatus.textContent = `Nie odczytano analytics_sessions (${code}). Sprawdź reguły odczytu Firestore.`;
+    return;
+  }
+
+  const recentEvents = filterByDays(snapshot.rows, 30, extractTimestamp);
+  const firstOpenRows = recentEvents.filter((row) => statistics.eventName(row) === 'first_open');
+  const appSessionRows = recentEvents.filter((row) => statistics.eventName(row) === 'session_start');
+  const hasPublishedSnapshot = Boolean(snapshot.metadata?.latestBatchId);
+  const firstOpenCount = hasPublishedSnapshot || firstOpenRows.length
+    ? statistics.totalEventCount(firstOpenRows)
+    : null;
+  const appSessionCount = hasPublishedSnapshot || appSessionRows.length
+    ? statistics.totalEventCount(appSessionRows)
+    : null;
+
+  gameFirstOpenCount.textContent = statistics.formatNumber(firstOpenCount);
+  gameAppSessionCount.textContent = statistics.formatNumber(appSessionCount);
+
+  if (hasPublishedSnapshot) {
+    const syncedAt = snapshot.metadata.completedAt
+      ? formatDate(snapshot.metadata.completedAt)
+      : 'data nieznana';
+    const partial = snapshot.metadata.isPartial ? ' • eksport częściowy' : '';
+    const unknownCounts = [...firstOpenRows, ...appSessionRows]
+      .filter((row) => statistics.eventCount(row) === null).length;
+    const skipped = unknownCounts > 0 ? ` • ${unknownCounts} rekordów bez licznika` : '';
+    gameAppActivityStatus.textContent = `Zrzut Analytics: ${syncedAt}${partial}${skipped}`;
+    return;
+  }
+
+  gameAppActivityStatus.textContent = snapshot.rows.length
+    ? 'Brak metadanych zrzutu BigQuery. Liczniki mogą być niepełne; sprawdź synchronizator Analytics.'
+    : 'Brak zrzutu Analytics z BigQuery. Sprawdź przebieg workflow synchronizacji i sekret GCP_SA_KEY.';
 }
 
 async function loadIndividualAnswersDashboard() {
@@ -4531,9 +4583,12 @@ function renderCampaignSummary(summary, error, snapshot) {
       const code = String(error.code || '').replace('firestore/', '') || 'odczyt nieudany';
       relCampaignStatus.textContent = `Nie odczytano analytics_sessions (${code}). Sprawdź odczyt w Firestore oraz synchronizację BigQuery.`;
     } else {
-      const syncedAt = snapshot?.metadata?.completedAt
-        ? formatDate(snapshot.metadata.completedAt)
-        : 'brak metadanych synchronizacji';
+      const hasPublishedSnapshot = Boolean(snapshot?.metadata?.latestBatchId);
+      const syncedAt = hasPublishedSnapshot
+        ? snapshot.metadata.completedAt ? formatDate(snapshot.metadata.completedAt) : 'data nieznana'
+        : snapshot?.rawCount
+          ? 'brak metadanych zrzutu BigQuery'
+          : 'brak zrzutu BigQuery — sprawdź workflow i sekret GCP_SA_KEY';
       const partial = snapshot?.metadata?.isPartial ? ' • eksport częściowy' : '';
       const skipped = summary.missingCounts > 0
         ? ` • pominięto ${summary.missingCounts} rekordów bez licznika`
